@@ -77,6 +77,7 @@ struct state_t
   void reset(processor_t* const proc, reg_t max_isa);
 
   reg_t pc;
+  uint64_t last_inst;
   regfile_t<reg_t, NXPR, true> XPR;
   regfile_t<freg_t, NFPR, false> FPR;
 
@@ -307,6 +308,7 @@ public:
   void clear_waiting_for_interrupt() { in_wfi = false; };
   bool is_waiting_for_interrupt() { return in_wfi; };
 
+  uint64_t get_last_inst() {return state.last_inst; };
 private:
   const isa_parser_t * const isa;
   const cfg_t * const cfg;
