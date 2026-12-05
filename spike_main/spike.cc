@@ -8,6 +8,7 @@
 #include "remote_bitbang.h"
 #include "cachesim.h"
 #include "extension.h"
+#include "branch_predictor.h"
 #include <dlfcn.h>
 #include <fesvr/option_parser.h>
 #include <stdexcept>
@@ -60,6 +61,10 @@ static void help(int exit_code = 1)
   fprintf(stderr, "                          This flag can be used multiple times.\n");
   fprintf(stderr, "  --extlib=<name>       Shared library to load\n");
   fprintf(stderr, "                        This flag can be used multiple times.\n");
+  fprintf(stderr, "  --branch-predictor=<name>\n");
+  fprintf(stderr, "                        Simulate branch predictor <name> and report its\n");
+  fprintf(stderr, "                          accuracy at exit. <name> is registered by an\n");
+  fprintf(stderr, "                          --extlib library, lib<name>.so or libbpred.so.\n");
   fprintf(stderr, "  --rbb-port=<port>     Listen on <port> for remote bitbang connection\n");
   fprintf(stderr, "  --dump-dts            Print device tree string and exit\n");
   fprintf(stderr, "  --dtb=<path>          Use specified device tree blob [default: auto-generate]\n");
@@ -319,6 +324,7 @@ int main(int argc, char** argv)
   bool debug = false;
   bool halted = false;
   bool histogram = false;
+  const char* branch_predictor = nullptr;
   bool log = false;
   bool UNUSED socket = false;  // command line option -s
   bool dump_dts = false;
@@ -456,12 +462,19 @@ int main(int argc, char** argv)
   parser.option(0, "instructions", 1, [&](const char* s){
     instructions = strtoull(s, 0, 0);
   });
+  parser.option(0, "branch-predictor", 1,
+                [&](const char* s){branch_predictor = s;});
 
   auto argv1 = parser.parse(argv);
   std::vector<std::string> htif_args(argv1, (const char*const*)argv + argc);
 
   if (!*argv1)
     help();
+
+  // Resolve after parsing so --extlib may come before or after --branch-predictor.
+  branch_predictor_factory_t branch_predictor_factory;
+  if (branch_predictor)
+    branch_predictor_factory = find_branch_predictor(branch_predictor);
 
   std::vector<std::pair<reg_t, abstract_mem_t*>> mems =
       make_mems(cfg.mem_layout);
@@ -547,6 +560,7 @@ int main(int argc, char** argv)
   s.set_debug(debug);
   s.configure_log(log, log_commits);
   s.set_histogram(histogram);
+  s.set_branch_predictor(branch_predictor_factory);
 
   auto return_code = s.run();
 

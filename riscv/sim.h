@@ -42,6 +42,8 @@ public:
   int run();
   void set_debug(bool value);
   void set_histogram(bool value);
+  // Create one predictor per hart from factory.
+  void set_branch_predictor(const branch_predictor_factory_t& factory);
   void add_device(reg_t addr, std::shared_ptr<abstract_device_t> dev);
 
   // Configure logging

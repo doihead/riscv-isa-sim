@@ -156,6 +156,57 @@ inline void processor_t::update_histogram(reg_t pc)
     pc_histogram[pc]++;
 }
 
+inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn)
+{
+  if (!branch_predictor)
+    return;
+
+  const int xlen = state.last_inst_xlen;
+  const uint64_t bits = insn.bits();
+
+  // Conditional branches don't write registers, so the source operands still
+  // hold the values the branch condition was evaluated with.
+  auto xreg = [&](uint64_t r) -> reg_t { return state.XPR[r]; };
+  auto sx = [&](uint64_t r) -> sreg_t {
+    reg_t v = xreg(r);
+    return xlen == 32 ? (sreg_t)(int32_t)v : (sreg_t)v;
+  };
+
+  bool is_branch = false;
+  bool was_taken = false;
+
+  auto branch = [&](int64_t UNUSED imm, bool taken) {
+    is_branch = true;
+    was_taken = taken;
+  };
+
+  #define CF_IS(name) ((bits & MASK_##name) == MATCH_##name)
+  if (insn.length() == 4) {
+    if (CF_IS(BEQ))       branch(insn.sb_imm(), xreg(insn.rs1()) == xreg(insn.rs2()));
+    else if (CF_IS(BNE))  branch(insn.sb_imm(), xreg(insn.rs1()) != xreg(insn.rs2()));
+    else if (CF_IS(BLT))  branch(insn.sb_imm(), sx(insn.rs1()) < sx(insn.rs2()));
+    else if (CF_IS(BGE))  branch(insn.sb_imm(), sx(insn.rs1()) >= sx(insn.rs2()));
+    else if (CF_IS(BLTU)) branch(insn.sb_imm(), xreg(insn.rs1()) < xreg(insn.rs2()));
+    else if (CF_IS(BGEU)) branch(insn.sb_imm(), xreg(insn.rs1()) >= xreg(insn.rs2()));
+  } else if (insn.length() == 2) {
+    if (CF_IS(C_BEQZ))      branch(insn.rvc_b_imm(), xreg(insn.rvc_rs1s()) == 0);
+    else if (CF_IS(C_BNEZ)) branch(insn.rvc_b_imm(), xreg(insn.rvc_rs1s()) != 0);
+  }
+  #undef CF_IS
+
+  if (!is_branch)
+    return;
+
+  unsigned char prediction = 0;
+  branch_predictor->predict_branch(pc, branch_history, &prediction);
+  total_branches += 1;
+  if ((prediction != 0) != was_taken)
+    missed_branches += 1;
+
+  branch_predictor->update_branch(pc, branch_history, was_taken);
+  branch_history = ((branch_history << 1) | was_taken) & ((1ull << 32) - 1);
+}
+
 // These two functions are expected to be inlined by the compiler separately in
 // the processor_t::step() loop. The logged variant is used in the slow path
 static inline reg_t execute_insn_fast(processor_t* p, reg_t pc, insn_fetch_t fetch) {
@@ -197,13 +248,14 @@ static inline reg_t execute_insn_logged(processor_t* p, reg_t pc, insn_fetch_t f
     throw;
   }
   p->update_histogram(pc);
+  p->update_branch_predictor(pc, fetch.insn);
 
   return npc;
 }
 
 bool processor_t::slow_path() const
 {
-  return debug || state.single_step != state.STEP_NONE || state.debug_mode ||
+  return debug || state.single_step != state.STEP_NONE || state.debug_mode || branch_predictor ||
          log_commits_enabled || histogram_enabled || in_wfi || check_triggers_icount;
 }
 

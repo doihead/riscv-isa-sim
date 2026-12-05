@@ -1,0 +1,19 @@
+# Branch predictors selectable with --branch-predictor=<name>.  They are
+# built into libbpred.so, which spike loads if <name> is not registered by
+# an --extlib library or found in lib<name>.so.
+#
+# A C predictor uses fixed function names, so libbpred.so can hold only one
+# (c_bp_wrapper.cc registers it as "bimodal").  Use bpred/Makefile to build
+# each <name>_predictor.c[c] in this directory as its own lib<name>.so.
+
+bpred_subproject_deps = \
+	spike_main \
+	riscv \
+	disasm \
+	softfloat \
+
+bpred_srcs = \
+	bimodal_predictor.cc \
+	c_bp_wrapper.cc \
+
+bpred_install_shared_lib = yes

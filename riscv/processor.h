@@ -17,6 +17,8 @@
 #include "triggers.h"
 #include "../fesvr/memif.h"
 #include "vector_unit.h"
+#include "branch_predictor.h"
+#include <memory>
 
 #define FIRST_HPMCOUNTER 3
 #define N_HPMCOUNTERS 29
@@ -262,6 +264,8 @@ public:
 
   void set_debug(bool value);
   void set_histogram(bool value);
+  // Takes ownership of bp; nullptr disables branch prediction.
+  void set_branch_predictor(branch_predictor_t* bp);
   void enable_log_commits();
   bool get_log_commits_enabled() const { return log_commits_enabled; }
   void reset();
@@ -338,6 +342,7 @@ public:
   void set_privilege(reg_t, bool);
   const char* get_privilege_string() const;
   void update_histogram(reg_t pc);
+  void update_branch_predictor(reg_t pc, insn_t insn);
   const disassembler_t* get_disassembler() { return disassembler; }
 
   FILE *get_log_file() { return log_file; }
@@ -415,6 +420,11 @@ private:
 
   unsigned ziccid_flush_count = 0;
   static const unsigned ZICCID_FLUSH_PERIOD = 10;
+
+  std::unique_ptr<branch_predictor_t> branch_predictor;
+  uint64_t branch_history = 0;
+  uint64_t total_branches = 0;
+  uint64_t missed_branches = 0;
 
   void take_pending_interrupt() { take_interrupt(state.mip->read() & state.mie->read()); }
   void take_interrupt(reg_t mask); // take first enabled interrupt in mask

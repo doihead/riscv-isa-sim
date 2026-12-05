@@ -324,6 +324,13 @@ void sim_t::set_histogram(bool value)
   }
 }
 
+void sim_t::set_branch_predictor(const branch_predictor_factory_t& factory)
+{
+  for (size_t i = 0; i < procs.size(); i++) {
+    procs[i]->set_branch_predictor(factory ? factory() : nullptr);
+  }
+}
+
 void sim_t::configure_log(bool enable_log, bool enable_commitlog)
 {
   log = enable_log;

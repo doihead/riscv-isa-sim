@@ -96,6 +96,13 @@ processor_t::~processor_t()
       fprintf(stderr, "%0" PRIx64 " %" PRIu64 "\n", it.first, it.second);
   }
 
+  if (branch_predictor) {
+    fprintf(stderr, "core %3" PRIu32 ": branch predictor '%s': %" PRIu64
+            " branches, %" PRIu64 " mispredicted, accuracy %.4f%%\n",
+            id, branch_predictor->name(), total_branches, missed_branches,
+            total_branches ? 100.0 * (total_branches - missed_branches) / total_branches : 0.0);
+  }
+
   delete mmu;
   delete disassembler;
 }
@@ -140,6 +147,16 @@ void processor_t::set_debug(bool value)
 void processor_t::set_histogram(bool value)
 {
   histogram_enabled = value;
+}
+
+void processor_t::set_branch_predictor(branch_predictor_t* bp)
+{
+  branch_predictor.reset(bp);
+  branch_history = 0;
+  total_branches = 0;
+  missed_branches = 0;
+  if (branch_predictor)
+    branch_predictor->initialize_branch_predictor();
 }
 
 void processor_t::enable_log_commits()
