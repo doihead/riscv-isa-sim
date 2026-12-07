@@ -50,6 +50,7 @@ struct bp_options_t {
   unsigned report_sites = 32;      // its worst branch sites
   unsigned report_snapshots = 8;   // sampled mispredictions, with context
   unsigned report_depth = 32;      // branches of context per snapshot
+  uint64_t progress = 0;           // print a progress line every this many counted instructions
 };
 
 // Runs a hart's predictors over its committed branch stream and keeps the
@@ -72,6 +73,8 @@ class bp_model_t
     uint64_t i = roi_pos++;
     while (i >= next_boundary)
       advance_phase();
+    if (roi_pos == next_progress)
+      print_progress();
     if (phase == MEASURE)
       insns++;
     if (track_packets && (!packet_open || pc != next_pc || pc / opts.fetch_bytes != block))
@@ -106,6 +109,7 @@ class bp_model_t
 
   enum phase_t { SKIP, WARM, MEASURE, DONE };
   void advance_phase();
+  void print_progress();
   void open_packet(uint64_t pc);
   void update_history(bool taken);
   void drain_updates(size_t keep);
@@ -122,6 +126,9 @@ class bp_model_t
   uint64_t next_boundary = UINT64_MAX;
   size_t window = 0;  // the next (or current) window
   size_t windows_measured = 0;
+  uint64_t next_progress = UINT64_MAX;
+  double start_time = 0, last_time = 0;
+  uint64_t last_progress_pos = 0;
 
   uint64_t insns = 0, branches = 0;  // measured
   uint64_t hist = 0;  // global history, newest outcome in bit 0

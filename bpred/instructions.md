@@ -44,3 +44,8 @@ insns counts the instructions that were in the ROI (all, without --branch-predic
 --branch-predictor-windows=<warm>:<measure>@<start>[,<start>...]   (k/M/G suffixes allowed, e.g. 20M:50M@1G,4G,7G)
 Positions count the instructions the predictors would see (with --branch-predictor-roi, user-mode instructions inside the ROI). At each <start> the predictors are warmed for <warm> instructions (predicted and updated, nothing counted), then measured for <measure> instructions. Between windows no predictor is called, but the global history and fetch packets are still tracked, and predictor tables keep their state from one window to the next. After the last window spike returns to its fast path. bpred-summary then reports insns/branches for the measured instructions only, roi_insns/roi_branches up to the end of the last window, and windows=<done>/<total> (a window cut short by the end of the run counts as done).
 --branch-predictor-windows=count calls no predictor and only counts: roi_insns and roi_branches are then the whole ROI. Use it once per workload to place the windows. In FireMarshal, a job may set its own "spike-args" (it replaces the workload's), so each benchmark can get windows placed by its own length.
+
+10. Follow a long run
+--branch-predictor-progress=<n> (k/M/G suffixes allowed) prints a line to stderr every <n> counted instructions, so a run's length and speed can be followed in its log before it finishes:
+bpred-progress roi_insns=I roi_branches=B phase=skip|warm|measure|done window=k/K elapsed_s=S mips=M
+mips is the counted-instruction rate since the previous line. With windows, the lines stop after the last window, when spike returns to its fast path; in count mode they continue to the end.

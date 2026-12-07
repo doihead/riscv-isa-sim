@@ -2,8 +2,14 @@
 
 #include "bp_model.h"
 #include <algorithm>
+#include <chrono>
 #include <cinttypes>
 #include <cstdio>
+
+static double now_seconds()
+{
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 void bp_model_t::configure(const bp_options_t& o, const std::vector<branch_predictor_t*>& bps)
 {
@@ -20,6 +26,9 @@ void bp_model_t::configure(const bp_options_t& o, const std::vector<branch_predi
   insns = branches = hist = ring_count = 0;
   roi_pos = roi_branches = 0;
   window = windows_measured = 0;
+  next_progress = opts.progress ? opts.progress : UINT64_MAX;
+  start_time = last_time = now_seconds();
+  last_progress_pos = 0;
   if (opts.windowed) {
     phase = SKIP;
     next_boundary = opts.windows.empty() ? UINT64_MAX : opts.windows[0].start;
@@ -71,6 +80,23 @@ void bp_model_t::advance_phase()
       next_boundary = UINT64_MAX;
       break;
   }
+}
+
+// One line per opts.progress counted instructions, so a long run can be
+// followed in its log (the totals are otherwise printed only at exit).
+void bp_model_t::print_progress()
+{
+  static const char* names[] = {"skip", "warm", "measure", "done"};
+  double t = now_seconds();
+  double rate = t > last_time ? (roi_pos - last_progress_pos) / (t - last_time) / 1e6 : 0.0;
+  fprintf(stderr, "bpred-progress roi_insns=%" PRIu64 " roi_branches=%" PRIu64 " phase=%s window=%zu/%zu"
+          " elapsed_s=%.0f mips=%.1f\n", roi_pos, roi_branches, names[phase],
+          opts.windowed ? std::min(window + 1, opts.windows.size()) : 1,
+          opts.windowed ? opts.windows.size() : 1, t - start_time, rate);
+  fflush(stderr);
+  last_time = t;
+  last_progress_pos = roi_pos;
+  next_progress += opts.progress;
 }
 
 void bp_model_t::open_packet(uint64_t pc)

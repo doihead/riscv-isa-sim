@@ -94,6 +94,9 @@ static void help(int exit_code = 1)
   fprintf(stderr, "                          for <measure> instructions, counted in the ROI (k/M/G\n");
   fprintf(stderr, "                          suffixes allowed). 'count' never calls a predictor and\n");
   fprintf(stderr, "                          only reports the ROI's instruction and branch counts\n");
+  fprintf(stderr, "  --branch-predictor-progress=<n>\n");
+  fprintf(stderr, "                        Print a bpred-progress line every <n> counted\n");
+  fprintf(stderr, "                          instructions (k/M/G suffixes allowed)\n");
   fprintf(stderr, "  --branch-predictor-report-sites=<n>\n");
   fprintf(stderr, "                        Per predictor, report its <n> worst sites [default 32]\n");
   fprintf(stderr, "  --branch-predictor-report-snapshots=<n>\n");
@@ -568,6 +571,15 @@ int main(int argc, char** argv)
       if (*p == 0) break;
       if (*p++ != ',') bad();
     }
+  });
+  parser.option(0, "branch-predictor-progress", 1, [&](const char* s){
+    char* end;
+    uint64_t v = strtoull(s, &end, 10);
+    if (*end == 'k') v *= 1000ull;
+    else if (*end == 'M') v *= 1000000ull;
+    else if (*end == 'G') v *= 1000000000ull;
+    else if (*end) { fprintf(stderr, "--branch-predictor-progress: bad count '%s'\n", s); exit(-1); }
+    bp_opts.progress = v;
   });
   parser.option(0, "branch-predictor-report-sites", 1,
                 [&](const char* s){bp_opts.report_sites = strtoul(s, 0, 0);});
