@@ -15,11 +15,23 @@ void bp_model_t::configure(const bp_options_t& o, const std::vector<branch_predi
 {
   opts = o;
   preds.clear();
+  digest_preds = 0;
   for (auto bp : bps) {
     preds.emplace_back();
-    preds.back().bp.reset(bp);
+    pred_t& pr = preds.back();
+    pr.bp.reset(bp);
+    if (branch_predictor_has_digests(bp->name())) {
+      pr.rd = static_cast<branch_predictor_rd_t*>(bp);
+      pr.digest_regs = pr.rd->digest_registers() & 0xfffffffeull;  // x1-x31 (integer only)
+      unsigned d = std::min(16u, std::max(1u, pr.rd->digest_bits()));
+      pr.digest_mask = (1u << d) - 1;
+      digest_preds++;
+    }
     bp->initialize_branch_predictor();
   }
+  has_digests = digest_preds > 0;
+  for (auto& x : prod)
+    x = NEVER;
   track_packets = opts.packet_history || opts.slot_predicts;
   slot_preds.assign(preds.size() * (opts.fetch_bytes / 2), 0);
   ring.assign(opts.report_depth, ring_entry_t{});
@@ -41,8 +53,32 @@ void bp_model_t::configure(const bp_options_t& o, const std::vector<branch_predi
   }
   packet_open = packet_predicted = packet_saw_not_taken = false;
   pending.clear();
+  pending_snaps.clear();
   pending_head = 0;
   sites.clear();
+}
+
+// Each digest predictor's view of the registers at the prediction point of
+// the branch at counted position i (see bp_options_t::digest_delay).
+void bp_model_t::take_snapshots(uint64_t i, const uint64_t* xregs)
+{
+  for (auto& pr : preds) {
+    if (!pr.rd)
+      continue;
+    pr.snap.valid = 0;
+    for (uint64_t m = pr.digest_regs; m; m &= m - 1) {
+      unsigned r = __builtin_ctzll(m);
+      if (prod[r] == NEVER)
+        continue;
+      uint64_t age = i - prod[r];
+      if (opts.digest_stale && age > opts.digest_stale)
+        continue;
+      if (age < opts.digest_delay && prod[r] >= pr.last_mispredict)
+        continue;
+      pr.snap.d[r] = pr.rd->digest_value(xregs[r], r) & pr.digest_mask;
+      pr.snap.valid |= 1ull << r;
+    }
+  }
 }
 
 std::vector<std::string> bp_model_t::names() const
@@ -97,6 +133,9 @@ void bp_model_t::save(std::ostream& o) const
   o << "roi_pos " << roi_pos << "\nroi_branches " << roi_branches << "\nhist " << hist
     << "\npacket " << packet_open << " " << packet_saw_not_taken << " " << block << " "
     << next_pc << " " << packet_hist << "\n";
+  for (unsigned r = 1; r < 32; r++)
+    if (prod[r] != NEVER)
+      o << "prod " << r << " " << prod[r] << "\n";
 }
 
 // Continue from a checkpoint: positions, history and the open packet as they
@@ -111,6 +150,12 @@ void bp_model_t::restore(std::istream& in)
     else if (key == "hist") in >> hist;
     else if (key == "packet")
       in >> packet_open >> packet_saw_not_taken >> block >> next_pc >> packet_hist;
+    else if (key == "prod") {
+      unsigned r;
+      uint64_t v;
+      in >> r >> v;
+      if (r < 32) prod[r] = v;
+    }
   }
   packet_predicted = false;
   if (opts.progress)
@@ -155,15 +200,24 @@ void bp_model_t::open_packet(uint64_t pc)
 void bp_model_t::drain_updates(size_t keep)
 {
   while (pending.size() - pending_head > keep) {
-    const update_t& u = pending[pending_head++];
-    for (auto& p : preds)
-      p.bp->update_branch(u.pc, u.hist, u.taken);
+    const update_t& u = pending[pending_head];
+    const reg_digests_t* snaps = digest_preds ? &pending_snaps[pending_head * digest_preds] : nullptr;
+    pending_head++;
+    size_t k = 0;
+    for (auto& p : preds) {
+      if (p.rd)
+        p.rd->update_branch_rd(u.pc, u.hist, &snaps[k++], u.taken);
+      else
+        p.bp->update_branch(u.pc, u.hist, u.taken);
+    }
   }
   if (pending_head == pending.size()) {
     pending.clear();
+    pending_snaps.clear();
     pending_head = 0;
   } else if (pending_head > 1024 && pending_head * 2 > pending.size()) {
     pending.erase(pending.begin(), pending.begin() + pending_head);
+    pending_snaps.erase(pending_snaps.begin(), pending_snaps.begin() + pending_head * digest_preds);
     pending_head = 0;
   }
 }
@@ -184,7 +238,7 @@ void bp_model_t::update_history(bool taken)
   }
 }
 
-void bp_model_t::on_branch(uint64_t pc, bool taken)
+void bp_model_t::on_branch(uint64_t pc, bool taken, const uint64_t* xregs)
 {
   roi_branches++;
   if (phase == SKIP || phase == DONE) {
@@ -200,14 +254,23 @@ void bp_model_t::on_branch(uint64_t pc, bool taken)
   const unsigned slots = opts.fetch_bytes / 2;
 
   // Commits that landed before this packet (or branch) was predicted.
+  const uint64_t i = roi_pos - 1;  // this branch's counted position
+  auto predict = [&](pred_t& pr, uint64_t ip, unsigned char* pred) {
+    if (pr.rd)
+      pr.rd->predict_branch_rd(ip, h, &pr.snap, pred);
+    else
+      pr.bp->predict_branch(ip, h, pred);
+  };
   if (!track_packets || !packet_predicted) {
     drain_updates(opts.update_lag);
+    if (has_digests)
+      take_snapshots(i, xregs);
     if (opts.slot_predicts) {
       const uint64_t base = block * opts.fetch_bytes;
       for (size_t p = 0; p < preds.size(); p++)
         for (unsigned s = 0; s < slots; s++) {
           unsigned char pred = 0;
-          preds[p].bp->predict_branch(base + 2 * s, h, &pred);
+          predict(preds[p], base + 2 * s, &pred);
           slot_preds[p * slots + s] = pred;
         }
     }
@@ -220,9 +283,11 @@ void bp_model_t::on_branch(uint64_t pc, bool taken)
     if (opts.slot_predicts)
       pred = slot_preds[p * slots + (pc % opts.fetch_bytes) / 2];
     else
-      preds[p].bp->predict_branch(pc, h, &pred);
-    if ((pred != 0) != taken)
+      predict(preds[p], pc, &pred);
+    if ((pred != 0) != taken) {
       miss_mask |= 1u << p;
+      preds[p].last_mispredict = i;
+    }
   }
 
   if (measure) {
@@ -248,6 +313,9 @@ void bp_model_t::on_branch(uint64_t pc, bool taken)
   }
 
   pending.push_back({pc, h, (unsigned char)taken});
+  for (auto& pr : preds)
+    if (pr.rd)
+      pending_snaps.push_back(pr.snap);
   if (opts.update_lag == 0)
     drain_updates(0);
   update_history(taken);
@@ -292,8 +360,10 @@ void bp_model_t::print_config() const
            std::to_string(opts.windows[i].warm) + "+" + std::to_string(opts.windows[i].measure);
   }
   fprintf(stderr, "bpred-config history=%s fetch_bytes=%u update_lag=%u slot_predicts=%d roi=%d"
-          " predictors=%zu windows=%s\n", opts.packet_history ? "packet" : "branch", opts.fetch_bytes,
-          opts.update_lag, opts.slot_predicts, opts.roi_only, preds.size(), w.c_str());
+          " predictors=%zu windows=%s digest_delay=%u digest_stale=%u\n",
+          opts.packet_history ? "packet" : "branch", opts.fetch_bytes, opts.update_lag,
+          opts.slot_predicts, opts.roi_only, preds.size(), w.c_str(), opts.digest_delay,
+          opts.digest_stale);
 }
 
 void bp_model_t::print(const char* name, uint32_t core) const
@@ -314,10 +384,12 @@ void bp_model_t::print(const char* name, uint32_t core) const
   size_t done = windows_measured + (phase == MEASURE && opts.windowed ? 1 : 0);
   fprintf(stderr, "bpred-summary name=%s core=%" PRIu32 " insns=%" PRIu64 " branches=%" PRIu64
           " mispredicted=%" PRIu64 " mpki=%.4f accuracy=%.4f roi_insns=%" PRIu64
-          " roi_branches=%" PRIu64 " windows=%zu/%zu\n", name, core, insns, branches,
+          " roi_branches=%" PRIu64 " windows=%zu/%zu digest_bits=%u\n", name, core, insns, branches,
           pr.missed, insns ? 1000.0 * pr.missed / insns : 0.0,
           branches ? 100.0 * (branches - pr.missed) / branches : 0.0, roi_pos, roi_branches,
-          opts.windowed ? done : 1, opts.windowed ? opts.windows.size() : 1);
+          opts.windowed ? done : 1, opts.windowed ? opts.windows.size() : 1,
+          // register-file bits the predictor sees: bits per digest x registers digested
+          pr.rd ? unsigned(__builtin_popcount(pr.digest_mask) * __builtin_popcountll(pr.digest_regs)) : 0u);
 
   // Worst sites: most mispredictions first.
   std::vector<std::pair<uint64_t, const site_t*>> worst;

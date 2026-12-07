@@ -57,6 +57,15 @@ struct bp_options_t {
   // state (taken at the next point where all harts are between slices).
   std::vector<uint64_t> checkpoints;
   bool exit_after_windows = false; // stop the simulation once the last window ends
+  // Register digests (branch_predictor_rd_t): a register's digest is valid at
+  // a prediction if its last producer is at least digest_delay counted
+  // instructions older than the branch (it has executed by the time the
+  // frontend predicts), or older than this predictor's last misprediction
+  // (everything older than a mispredicted branch has executed when fetch
+  // restarts); and, if digest_stale is non-zero, at most digest_stale
+  // instructions old (RUNLTS invalidates digests after 256 instructions).
+  unsigned digest_delay = 32;
+  unsigned digest_stale = 256;
 };
 
 // Runs a hart's predictors over its committed branch stream and keeps the
@@ -102,7 +111,11 @@ class bp_model_t
       open_packet(pc);
     next_pc = pc + len;
   }
-  void on_branch(uint64_t pc, bool taken);
+  // xregs: x0-x31 after the branch executed; needed only if tracks_registers().
+  void on_branch(uint64_t pc, bool taken, const uint64_t* xregs = nullptr);
+  // Digest predictors need each counted instruction's integer register writes.
+  bool tracks_registers() const { return has_digests; }
+  void on_reg_write(unsigned r) { if (r > 0 && r < 32) prod[r] = roi_pos - 1; }
 
   // The original one-line summary, then the bpred-* report lines.
   void print(const char* name, uint32_t core) const;
@@ -124,6 +137,11 @@ class bp_model_t
   };
   struct pred_t {
     std::unique_ptr<branch_predictor_t> bp;
+    branch_predictor_rd_t* rd = nullptr;  // set if it takes register digests
+    uint64_t digest_regs = 0;             // x1-x31 it digests
+    uint32_t digest_mask = 0;
+    uint64_t last_mispredict = 0;         // counted position of its last misprediction
+    reg_digests_t snap = {};              // its view at the current prediction point
     uint64_t missed = 0;
     std::vector<snapshot_t> snapshots;
   };
@@ -165,6 +183,12 @@ class bp_model_t
   std::vector<unsigned char> slot_preds;  // [predictor][slot]
 
   std::vector<update_t> pending;  // oldest first
+  std::vector<reg_digests_t> pending_snaps;  // per pending update, one per digest predictor
+  size_t digest_preds = 0;
+  bool has_digests = false;
+  static const uint64_t NEVER = UINT64_MAX;
+  uint64_t prod[32];  // counted position of each x register's last producer
+  void take_snapshots(uint64_t i, const uint64_t* xregs);
   size_t pending_head = 0;
 
   std::unordered_map<uint64_t, site_t> sites;

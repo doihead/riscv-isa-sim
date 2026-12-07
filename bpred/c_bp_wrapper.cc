@@ -19,6 +19,7 @@
 #define BPRED_STR2(x) #x
 #define BPRED_STR(x) BPRED_STR2(x)
 
+#ifndef BPRED_RD
 extern "C" void initialize_branch_predictor();
 extern "C" void predict_branch(unsigned long long ip, unsigned long long hist,
                                unsigned char *pred);
@@ -62,3 +63,44 @@ class c_branch_predictor_t : public branch_predictor_t
   REGISTER_BRANCH_PREDICTOR(name, []() { return new c_branch_predictor_t; })
 
 REGISTER_C_BRANCH_PREDICTOR(BPRED_NAME)
+
+#else
+// Built with -DBPRED_RD when preds/<name>_digest.c exists: the predictor
+// takes register-file digests (bpred_digest.h).
+#include "bpred_digest.h"
+
+namespace {
+
+class c_branch_predictor_rd_t : public branch_predictor_rd_t
+{
+ public:
+  const char* name() const override { return BPRED_STR(BPRED_NAME); }
+  void initialize_branch_predictor() override { ::initialize_branch_predictor(); }
+  unsigned digest_bits() const override { return ::digest_bits(); }
+  uint64_t digest_registers() const override { return ::digest_registers(); }
+  uint32_t digest_value(uint64_t value, unsigned reg) const override
+  {
+    return ::digest_value(value, reg);
+  }
+  void predict_branch_rd(unsigned long long ip, unsigned long long hist,
+                         const ::reg_digests_t* rd, unsigned char* pred) override
+  {
+    ::predict_branch_rd(ip, hist, (const ::reg_digests_t*)rd, pred);
+  }
+  void update_branch_rd(unsigned long long ip, unsigned long long hist,
+                        const ::reg_digests_t* rd, unsigned char taken) override
+  {
+    ::update_branch_rd(ip, hist, (const ::reg_digests_t*)rd, taken);
+  }
+};
+
+struct register_rd_t {
+  register_rd_t()
+  {
+    register_branch_predictor_rd(BPRED_STR(BPRED_NAME),
+                                 []() { return (branch_predictor_t*)new c_branch_predictor_rd_t; });
+  }
+} register_rd;
+
+} // namespace
+#endif

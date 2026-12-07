@@ -94,6 +94,14 @@ static void help(int exit_code = 1)
   fprintf(stderr, "                          for <measure> instructions, counted in the ROI (k/M/G\n");
   fprintf(stderr, "                          suffixes allowed). 'count' never calls a predictor and\n");
   fprintf(stderr, "                          only reports the ROI's instruction and branch counts\n");
+  fprintf(stderr, "  --branch-predictor-digest-delay=<n>\n");
+  fprintf(stderr, "                        Register digests: a register's digest is visible to a\n");
+  fprintf(stderr, "                          prediction once its producer is <n> counted\n");
+  fprintf(stderr, "                          instructions older, or older than the predictor's last\n");
+  fprintf(stderr, "                          misprediction [default 32]\n");
+  fprintf(stderr, "  --branch-predictor-digest-stale=<n>\n");
+  fprintf(stderr, "                        ... and at most <n> instructions old, 0 = no limit\n");
+  fprintf(stderr, "                          [default 256]\n");
   fprintf(stderr, "  --branch-predictor-exit-after-windows\n");
   fprintf(stderr, "                        Stop the simulation when the last window ends\n");
   fprintf(stderr, "  --checkpoint=<dir>@<pos>[,<pos>...]\n");
@@ -582,6 +590,10 @@ int main(int argc, char** argv)
       if (*p++ != ',') bad();
     }
   });
+  parser.option(0, "branch-predictor-digest-delay", 1,
+                [&](const char* s){bp_opts.digest_delay = strtoul(s, 0, 0);});
+  parser.option(0, "branch-predictor-digest-stale", 1,
+                [&](const char* s){bp_opts.digest_stale = strtoul(s, 0, 0);});
   parser.option(0, "branch-predictor-exit-after-windows", 0,
                 [&](const char UNUSED *s){bp_opts.exit_after_windows = true;});
   parser.option(0, "checkpoint", 1, [&](const char* s){

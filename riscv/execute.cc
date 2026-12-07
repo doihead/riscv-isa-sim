@@ -180,6 +180,10 @@ inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn)
   }
 
   bpred.on_insn(pc, insn.length());
+  if (bpred.tracks_registers())
+    for (auto& w : state.log_reg_write)
+      if ((w.first & 0xf) == 0)  // an x register
+        bpred.on_reg_write(w.first >> 4);
 
   // Conditional branches don't write registers, so the source operands still
   // hold the values the branch condition was evaluated with.
@@ -215,7 +219,14 @@ inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn)
     return;
 
   // Every predictor sees the same branch and the same outcome history.
-  bpred.on_branch(pc, was_taken);
+  if (bpred.tracks_registers()) {
+    uint64_t xregs[NXPR];
+    for (int r = 0; r < NXPR; r++)
+      xregs[r] = state.XPR[r];
+    bpred.on_branch(pc, was_taken, xregs);
+  } else {
+    bpred.on_branch(pc, was_taken);
+  }
 }
 
 // These two functions are expected to be inlined by the compiler separately in
@@ -228,6 +239,9 @@ static inline reg_t execute_insn_logged(processor_t* p, reg_t pc, insn_fetch_t f
   if (p->get_log_commits_enabled()) {
     commit_log_reset(p);
     commit_log_stash_privilege(p);
+  } else if (p->branch_predictor_model().tracks_registers()) {
+    // Register digests: log_reg_write then lists this instruction's writes.
+    p->get_state()->log_reg_write.clear();
   }
 
   reg_t npc;

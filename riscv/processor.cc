@@ -147,6 +147,8 @@ void processor_t::set_branch_predictors(const std::vector<branch_predictor_t*>& 
 {
   branch_predictor_in_roi = false;
   bpred.configure(opts, bps);
+  if (bpred.tracks_registers())
+    mmu->flush_icache();  // re-decode with the logged variants
 }
 
 std::vector<std::string> processor_t::get_branch_predictor_names() const
@@ -687,7 +689,8 @@ insn_func_t processor_t::decode_insn(insn_t insn)
     opcode_cache[idx].replace(insn.bits(), desc);
   }
 
-  return desc->func(xlen, rve, log_commits_enabled);
+  // Register digests need the logged variants, which record register writes.
+  return desc->func(xlen, rve, log_commits_enabled || bpred.tracks_registers());
 }
 
 void processor_t::register_insn(insn_desc_t desc, bool is_custom) {

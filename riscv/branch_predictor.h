@@ -3,6 +3,7 @@
 #ifndef _RISCV_BRANCH_PREDICTOR_H
 #define _RISCV_BRANCH_PREDICTOR_H
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -51,6 +52,49 @@ branch_predictor_factory_t find_branch_predictor(const char* name,
 // comment, blank lines are ignored.  Exits with an error message if the file
 // cannot be read.
 std::vector<std::string> read_branch_predictor_list(const char* path);
+
+// Predictors that also see register-file digests (RUNLTS-style).  The
+// predictor defines a pure function from one register value to a digest of
+// digest_bits() bits, and which integer registers it digests; spike computes
+// the digests of the registers whose values would be available to a real
+// frontend at prediction time (see bp_options_t::digest_delay) and passes
+// them, masked to digest_bits() bits, to predict and update.  The predictor
+// never sees a register value.  A separate class (and registry) keeps
+// branch_predictor_t's layout, so libraries built without digests still load.
+struct reg_digests_t {
+  uint64_t valid;     // bit r: d[r] holds x_r's digest
+  uint16_t d[64];     // x0-x31 (f0-f31 reserved)
+};
+
+class branch_predictor_rd_t : public branch_predictor_t
+{
+ public:
+  virtual unsigned digest_bits() const = 0;            // 1..16
+  virtual uint64_t digest_registers() const = 0;       // bit r = x_r (r = 1..31)
+  virtual uint32_t digest_value(uint64_t value, unsigned reg) const = 0;
+  virtual void predict_branch_rd(unsigned long long ip, unsigned long long hist,
+                                 const reg_digests_t* rd, unsigned char* pred) = 0;
+  virtual void update_branch_rd(unsigned long long ip, unsigned long long hist,
+                                const reg_digests_t* rd, unsigned char taken) = 0;
+  // Without digests (all invalid).
+  void predict_branch(unsigned long long ip, unsigned long long hist,
+                      unsigned char* pred) override
+  {
+    reg_digests_t none = {};
+    predict_branch_rd(ip, hist, &none, pred);
+  }
+  void update_branch(unsigned long long ip, unsigned long long hist,
+                     unsigned char taken) override
+  {
+    reg_digests_t none = {};
+    update_branch_rd(ip, hist, &none, taken);
+  }
+};
+
+// Register a predictor whose factory returns a branch_predictor_rd_t.
+void register_branch_predictor_rd(const char* name, branch_predictor_factory_t f);
+// True if the predictor called name was registered as one with digests.
+bool branch_predictor_has_digests(const char* name);
 
 #define REGISTER_BRANCH_PREDICTOR(name, constructor) \
   class register_branch_predictor_##name { \

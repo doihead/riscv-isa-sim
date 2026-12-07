@@ -28,7 +28,7 @@ CXXFLAGS ?= -O2 -g -Wall
 
 # Hidden visibility keeps the predictor's globals and its fixed C function
 # names private to its library, so libraries loaded together cannot clash.
-PRED_FLAGS := -fPIC -fvisibility=hidden
+PRED_FLAGS := -fPIC -fvisibility=hidden -I$(HERE)
 WRAP_FLAGS := -fPIC -I$(SPIKE_INC)
 
 C_SRCS  := $(wildcard $(PREDS_DIR)/*_predictor.c)
@@ -39,10 +39,28 @@ LIBS    := $(patsubst %,$(BUILD_DIR)/lib%.so,$(NAMES))
 
 all: $(LIBS)
 
+# A predictor with preds/<name>_digest.c takes register-file digests
+# (bpred_digest.h): its library also holds the digest functions, and the
+# wrapper is built with -DBPRED_RD.
+.SECONDEXPANSION:
+# A target whose recipe fails is discarded (the digest purity check below).
+.DELETE_ON_ERROR:
+
 # register_branch_predictor is left undefined: it is resolved from spike when
 # the library is loaded.
-$(BUILD_DIR)/lib%.so: $(BUILD_DIR)/%_predictor.o $(BUILD_DIR)/c_bp_wrapper.%.o
+$(BUILD_DIR)/lib%.so: $(BUILD_DIR)/%_predictor.o $(BUILD_DIR)/c_bp_wrapper.%.o \
+                      $$(if $$(wildcard $(PREDS_DIR)/$$*_digest.c),$(BUILD_DIR)/$$*_digest.o)
 	$(CXX) -shared $(LDFLAGS) -o $@ $^
+
+# The digest functions must be pure: no global or static state (which could
+# hand register values to the predictor) and no calls, except the compiler's
+# bit-counting helpers.
+$(BUILD_DIR)/%_digest.o: $(PREDS_DIR)/%_digest.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(PRED_FLAGS) -MMD -MP -c $< -o $@
+	@bad=$$(nm $@ | awk '$$2 ~ /^[bBdDgGsSvV]$$/ {print "  state: " $$3} \
+	    $$1 == "U" && $$2 !~ /^__(popcount|clz|ctz|parity|ffs)[sdt]i2$$/ {print "  call: " $$2}'); \
+	if [ -n "$$bad" ]; then echo "$<: digest code must be pure (no global/static state, no calls):"; \
+	  echo "$$bad"; exit 1; fi
 
 $(BUILD_DIR)/%_predictor.o: $(PREDS_DIR)/%_predictor.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(PRED_FLAGS) -MMD -MP -c $< -o $@
@@ -50,8 +68,9 @@ $(BUILD_DIR)/%_predictor.o: $(PREDS_DIR)/%_predictor.c | $(BUILD_DIR)
 $(BUILD_DIR)/%_predictor.o: $(PREDS_DIR)/%_predictor.cc | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(PRED_FLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD_DIR)/c_bp_wrapper.%.o: $(HERE)/c_bp_wrapper.cc | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) $(WRAP_FLAGS) -DBPRED_NAME=$* -MMD -MP -c $< -o $@
+$(BUILD_DIR)/c_bp_wrapper.%.o: $(HERE)/c_bp_wrapper.cc $$(wildcard $(PREDS_DIR)/$$*_digest.c) | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(WRAP_FLAGS) -DBPRED_NAME=$* \
+	  $(if $(wildcard $(PREDS_DIR)/$*_digest.c),-DBPRED_RD) -MMD -MP -c $< -o $@
 
 $(BUILD_DIR):
 	mkdir -p $@

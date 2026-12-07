@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <set>
 #include <string>
 #include <dlfcn.h>
 
@@ -14,9 +15,26 @@ static std::map<std::string, branch_predictor_factory_t>& branch_predictors()
   return v;
 }
 
+static std::set<std::string>& digest_predictors()
+{
+  static std::set<std::string> v;
+  return v;
+}
+
 void register_branch_predictor(const char* name, branch_predictor_factory_t f)
 {
   branch_predictors()[name] = f;
+}
+
+void register_branch_predictor_rd(const char* name, branch_predictor_factory_t f)
+{
+  branch_predictors()[name] = f;
+  digest_predictors().insert(name);
+}
+
+bool branch_predictor_has_digests(const char* name)
+{
+  return digest_predictors().count(name) != 0;
 }
 
 branch_predictor_factory_t find_branch_predictor(const char* name,
