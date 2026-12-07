@@ -331,7 +331,13 @@ void sim_t::set_branch_predictors(const std::vector<branch_predictor_factory_t>&
     std::vector<branch_predictor_t*> bps;
     for (auto& factory : factories)
       bps.push_back(factory());
-    procs[i]->set_branch_predictors(bps, opts);
+    // Checkpoint positions count hart 0's instructions (the ROI hart: the
+    // guest pins the benchmark and its triggers there); other harts' models
+    // must not trigger them.
+    bp_options_t o = opts;
+    if (i != 0)
+      o.checkpoints.clear();
+    procs[i]->set_branch_predictors(bps, o);
   }
 }
 
