@@ -1,0 +1,6 @@
+# Branch predictors to simulate side by side, one name per line.
+# Pass with: spike --branch-predictor-list=<path to this file> ...
+# Each <name> is loaded from build/lib<name>.so next to this file
+# (built by `make -C bpred`) unless an --extlib already registered it.
+# At most 32 predictors; each name may appear only once.
+bimodal

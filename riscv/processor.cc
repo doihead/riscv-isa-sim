@@ -96,13 +96,6 @@ processor_t::~processor_t()
       fprintf(stderr, "%0" PRIx64 " %" PRIu64 "\n", it.first, it.second);
   }
 
-  if (branch_predictor) {
-    fprintf(stderr, "core %3" PRIu32 ": branch predictor '%s': %" PRIu64
-            " branches, %" PRIu64 " mispredicted, accuracy %.4f%%\n",
-            id, branch_predictor->name(), total_branches, missed_branches,
-            total_branches ? 100.0 * (total_branches - missed_branches) / total_branches : 0.0);
-  }
-
   delete mmu;
   delete disassembler;
 }
@@ -149,14 +142,35 @@ void processor_t::set_histogram(bool value)
   histogram_enabled = value;
 }
 
-void processor_t::set_branch_predictor(branch_predictor_t* bp)
+void processor_t::set_branch_predictors(const std::vector<branch_predictor_t*>& bps)
 {
-  branch_predictor.reset(bp);
+  branch_predictors.clear();
   branch_history = 0;
   total_branches = 0;
-  missed_branches = 0;
-  if (branch_predictor)
-    branch_predictor->initialize_branch_predictor();
+  for (auto bp : bps) {
+    branch_predictors.push_back({std::unique_ptr<branch_predictor_t>(bp), 0});
+    bp->initialize_branch_predictor();
+  }
+}
+
+std::vector<std::string> processor_t::get_branch_predictor_names() const
+{
+  std::vector<std::string> names;
+  for (auto& bp : branch_predictors)
+    names.push_back(bp.predictor->name());
+  return names;
+}
+
+void processor_t::print_branch_predictor_stats(const std::string& name) const
+{
+  for (auto& bp : branch_predictors) {
+    if (name != bp.predictor->name())
+      continue;
+    fprintf(stderr, "branch predictor '%s': core %3" PRIu32 ": %" PRIu64
+            " branches, %" PRIu64 " mispredicted, accuracy %.4f%%\n",
+            bp.predictor->name(), id, total_branches, bp.missed_branches,
+            total_branches ? 100.0 * (total_branches - bp.missed_branches) / total_branches : 0.0);
+  }
 }
 
 void processor_t::enable_log_commits()

@@ -158,7 +158,7 @@ inline void processor_t::update_histogram(reg_t pc)
 
 inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn)
 {
-  if (!branch_predictor)
+  if (branch_predictors.empty())
     return;
 
   const int xlen = state.last_inst_xlen;
@@ -197,13 +197,16 @@ inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn)
   if (!is_branch)
     return;
 
-  unsigned char prediction = 0;
-  branch_predictor->predict_branch(pc, branch_history, &prediction);
+  // Every predictor sees the same branch and the same outcome history.
   total_branches += 1;
-  if ((prediction != 0) != was_taken)
-    missed_branches += 1;
+  for (auto& bp : branch_predictors) {
+    unsigned char prediction = 0;
+    bp.predictor->predict_branch(pc, branch_history, &prediction);
+    if ((prediction != 0) != was_taken)
+      bp.missed_branches += 1;
 
-  branch_predictor->update_branch(pc, branch_history, was_taken);
+    bp.predictor->update_branch(pc, branch_history, was_taken);
+  }
   branch_history = ((branch_history << 1) | was_taken) & ((1ull << 32) - 1);
 }
 
@@ -255,7 +258,7 @@ static inline reg_t execute_insn_logged(processor_t* p, reg_t pc, insn_fetch_t f
 
 bool processor_t::slow_path() const
 {
-  return debug || state.single_step != state.STEP_NONE || state.debug_mode || branch_predictor ||
+  return debug || state.single_step != state.STEP_NONE || state.debug_mode || !branch_predictors.empty() ||
          log_commits_enabled || histogram_enabled || in_wfi || check_triggers_icount;
 }
 

@@ -4,9 +4,14 @@
 #define _RISCV_BRANCH_PREDICTOR_H
 
 #include <functional>
+#include <string>
+#include <vector>
 
 // Interface for branch predictors that can be selected with
-// --branch-predictor=<name>.  One instance is created per hart.
+// --branch-predictor=<name> (repeatable) and/or listed in a file given with
+// --branch-predictor-list=<file>.  Up to MAX_BRANCH_PREDICTORS predictors
+// are simulated side by side on the same branch stream; one instance of each
+// is created per hart.
 //
 // Predictors can live in a shared library: register them with
 // REGISTER_BRANCH_PREDICTOR(name, constructor) and spike will find them
@@ -35,9 +40,17 @@ class branch_predictor_t
 
 typedef std::function<branch_predictor_t*()> branch_predictor_factory_t;
 
+#define MAX_BRANCH_PREDICTORS 32
+
 void register_branch_predictor(const char* name, branch_predictor_factory_t f);
-// Exits with an error message if the predictor cannot be found.
-branch_predictor_factory_t find_branch_predictor(const char* name);
+// Exits with an error message if the predictor cannot be found.  If
+// search_dir is given, <search_dir>/lib<name>.so is tried first.
+branch_predictor_factory_t find_branch_predictor(const char* name,
+                                                 const char* search_dir = nullptr);
+// Reads a predictor list file: one predictor name per line, '#' starts a
+// comment, blank lines are ignored.  Exits with an error message if the file
+// cannot be read.
+std::vector<std::string> read_branch_predictor_list(const char* path);
 
 #define REGISTER_BRANCH_PREDICTOR(name, constructor) \
   class register_branch_predictor_##name { \

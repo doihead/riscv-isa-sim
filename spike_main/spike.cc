@@ -65,6 +65,12 @@ static void help(int exit_code = 1)
   fprintf(stderr, "                        Simulate branch predictor <name> and report its\n");
   fprintf(stderr, "                          accuracy at exit. <name> is registered by an\n");
   fprintf(stderr, "                          --extlib library, lib<name>.so or libbpred.so.\n");
+  fprintf(stderr, "                          This flag can be used multiple times.\n");
+  fprintf(stderr, "  --branch-predictor-list=<file>\n");
+  fprintf(stderr, "                        Also simulate the predictors named in <file>, one\n");
+  fprintf(stderr, "                          per line ('#' comments); each is also looked for\n");
+  fprintf(stderr, "                          as <dir of file>/build/lib<name>.so. At most %d\n", MAX_BRANCH_PREDICTORS);
+  fprintf(stderr, "                          predictors in total.\n");
   fprintf(stderr, "  --rbb-port=<port>     Listen on <port> for remote bitbang connection\n");
   fprintf(stderr, "  --dump-dts            Print device tree string and exit\n");
   fprintf(stderr, "  --dtb=<path>          Use specified device tree blob [default: auto-generate]\n");
@@ -324,7 +330,8 @@ int main(int argc, char** argv)
   bool debug = false;
   bool halted = false;
   bool histogram = false;
-  const char* branch_predictor = nullptr;
+  std::vector<std::string> branch_predictor_names;
+  const char* branch_predictor_list = nullptr;
   bool log = false;
   bool UNUSED socket = false;  // command line option -s
   bool dump_dts = false;
@@ -463,7 +470,9 @@ int main(int argc, char** argv)
     instructions = strtoull(s, 0, 0);
   });
   parser.option(0, "branch-predictor", 1,
-                [&](const char* s){branch_predictor = s;});
+                [&](const char* s){branch_predictor_names.push_back(s);});
+  parser.option(0, "branch-predictor-list", 1,
+                [&](const char* s){branch_predictor_list = s;});
 
   auto argv1 = parser.parse(argv);
   std::vector<std::string> htif_args(argv1, (const char*const*)argv + argc);
@@ -472,9 +481,40 @@ int main(int argc, char** argv)
     help();
 
   // Resolve after parsing so --extlib may come before or after --branch-predictor.
-  branch_predictor_factory_t branch_predictor_factory;
-  if (branch_predictor)
-    branch_predictor_factory = find_branch_predictor(branch_predictor);
+  // Names from a list file are also looked up in the build/ directory next
+  // to it, where bpred/Makefile puts lib<name>.so.
+  std::vector<std::pair<std::string, std::string>> branch_predictor_requests;
+  for (auto& name : branch_predictor_names)
+    branch_predictor_requests.push_back({name, ""});
+  if (branch_predictor_list) {
+    std::string list_path(branch_predictor_list);
+    size_t slash = list_path.rfind('/');
+    std::string build_dir =
+        (slash == std::string::npos ? std::string(".") : list_path.substr(0, slash)) + "/build";
+    for (auto& name : read_branch_predictor_list(branch_predictor_list))
+      branch_predictor_requests.push_back({name, build_dir});
+  }
+  if (branch_predictor_requests.size() > MAX_BRANCH_PREDICTORS) {
+    fprintf(stderr, "Too many branch predictors (%zu); at most %d are supported\n",
+            branch_predictor_requests.size(), MAX_BRANCH_PREDICTORS);
+    exit(-1);
+  }
+  std::vector<branch_predictor_factory_t> branch_predictor_factories;
+  for (size_t i = 0; i < branch_predictor_requests.size(); i++) {
+    const auto& req = branch_predictor_requests[i];
+    // A predictor written against the C interface keeps its state in
+    // globals, so a second instance of it would share (and corrupt) the
+    // first one's tables.
+    for (size_t j = 0; j < i; j++) {
+      if (branch_predictor_requests[j].first == req.first) {
+        fprintf(stderr, "Branch predictor '%s' is listed more than once\n",
+                req.first.c_str());
+        exit(-1);
+      }
+    }
+    branch_predictor_factories.push_back(find_branch_predictor(
+        req.first.c_str(), req.second.empty() ? nullptr : req.second.c_str()));
+  }
 
   std::vector<std::pair<reg_t, abstract_mem_t*>> mems =
       make_mems(cfg.mem_layout);
@@ -560,9 +600,10 @@ int main(int argc, char** argv)
   s.set_debug(debug);
   s.configure_log(log, log_commits);
   s.set_histogram(histogram);
-  s.set_branch_predictor(branch_predictor_factory);
+  s.set_branch_predictors(branch_predictor_factories);
 
   auto return_code = s.run();
+  s.print_branch_predictor_stats();
 
   for (auto& mem : mems)
     delete mem.second;

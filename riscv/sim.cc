@@ -324,10 +324,26 @@ void sim_t::set_histogram(bool value)
   }
 }
 
-void sim_t::set_branch_predictor(const branch_predictor_factory_t& factory)
+void sim_t::set_branch_predictors(const std::vector<branch_predictor_factory_t>& factories)
 {
   for (size_t i = 0; i < procs.size(); i++) {
-    procs[i]->set_branch_predictor(factory ? factory() : nullptr);
+    std::vector<branch_predictor_t*> bps;
+    for (auto& factory : factories)
+      bps.push_back(factory());
+    procs[i]->set_branch_predictors(bps);
+  }
+}
+
+void sim_t::print_branch_predictor_stats() const
+{
+  if (procs.empty())
+    return;
+  // Every hart runs the same predictors; report them in the order they were
+  // given, each followed by its per-core lines.
+  std::vector<std::string> names = procs[0]->get_branch_predictor_names();
+  for (auto& name : names) {
+    for (size_t i = 0; i < procs.size(); i++)
+      procs[i]->print_branch_predictor_stats(name);
   }
 }
 

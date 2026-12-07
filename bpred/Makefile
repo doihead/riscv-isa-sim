@@ -1,7 +1,7 @@
-# Builds each C branch predictor in this directory as its own shared library,
+# Builds each C branch predictor in preds/ as its own shared library,
 # separately from spike's configure/make build:
 #
-#   <name>_predictor.c or <name>_predictor.cc  ->  $(BUILD_DIR)/lib<name>.so
+#   preds/<name>_predictor.c or .cc  ->  $(BUILD_DIR)/lib<name>.so
 #
 # Each library contains the predictor and a copy of c_bp_wrapper.cc compiled
 # with -DBPRED_NAME=<name>, which registers it with spike.  <name> must be a
@@ -15,11 +15,13 @@
 #   SPIKE_INC  directory containing branch_predictor.h (default: ../riscv;
 #              for an installed spike use $(prefix)/include/riscv)
 #   BUILD_DIR  output directory (default: ./build)
+#   PREDS_DIR  directory holding the predictor sources (default: ./preds)
 
 HERE := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 
 SPIKE_INC ?= $(HERE)/../riscv
 BUILD_DIR ?= $(HERE)/build
+PREDS_DIR ?= $(HERE)/preds
 
 CFLAGS   ?= -O2 -g -Wall
 CXXFLAGS ?= -O2 -g -Wall
@@ -29,8 +31,8 @@ CXXFLAGS ?= -O2 -g -Wall
 PRED_FLAGS := -fPIC -fvisibility=hidden
 WRAP_FLAGS := -fPIC -I$(SPIKE_INC)
 
-C_SRCS  := $(wildcard $(HERE)/*_predictor.c)
-CC_SRCS := $(wildcard $(HERE)/*_predictor.cc)
+C_SRCS  := $(wildcard $(PREDS_DIR)/*_predictor.c)
+CC_SRCS := $(wildcard $(PREDS_DIR)/*_predictor.cc)
 NAMES   := $(sort $(patsubst %_predictor.c,%,$(notdir $(C_SRCS))) \
                   $(patsubst %_predictor.cc,%,$(notdir $(CC_SRCS))))
 LIBS    := $(patsubst %,$(BUILD_DIR)/lib%.so,$(NAMES))
@@ -42,10 +44,10 @@ all: $(LIBS)
 $(BUILD_DIR)/lib%.so: $(BUILD_DIR)/%_predictor.o $(BUILD_DIR)/c_bp_wrapper.%.o
 	$(CXX) -shared $(LDFLAGS) -o $@ $^
 
-$(BUILD_DIR)/%_predictor.o: $(HERE)/%_predictor.c | $(BUILD_DIR)
+$(BUILD_DIR)/%_predictor.o: $(PREDS_DIR)/%_predictor.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(PRED_FLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD_DIR)/%_predictor.o: $(HERE)/%_predictor.cc | $(BUILD_DIR)
+$(BUILD_DIR)/%_predictor.o: $(PREDS_DIR)/%_predictor.cc | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(PRED_FLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD_DIR)/c_bp_wrapper.%.o: $(HERE)/c_bp_wrapper.cc | $(BUILD_DIR)

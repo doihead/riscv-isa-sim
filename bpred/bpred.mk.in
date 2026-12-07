@@ -4,7 +4,7 @@
 #
 # A C predictor uses fixed function names, so libbpred.so can hold only one
 # (c_bp_wrapper.cc registers it as "bimodal").  Use bpred/Makefile to build
-# each <name>_predictor.c[c] in this directory as its own lib<name>.so.
+# each preds/<name>_predictor.c[c] as its own lib<name>.so.
 
 bpred_subproject_deps = \
 	spike_main \
@@ -17,3 +17,6 @@ bpred_srcs = \
 	c_bp_wrapper.cc \
 
 bpred_install_shared_lib = yes
+
+# The predictor sources live in bpred/preds.
+vpath %_predictor.cc $(src_dir)/bpred/preds
