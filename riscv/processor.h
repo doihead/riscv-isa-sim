@@ -17,7 +17,7 @@
 #include "triggers.h"
 #include "../fesvr/memif.h"
 #include "vector_unit.h"
-#include "branch_predictor.h"
+#include "bp_model.h"
 #include <memory>
 
 #define FIRST_HPMCOUNTER 3
@@ -265,13 +265,14 @@ public:
   void set_debug(bool value);
   void set_histogram(bool value);
   // Takes ownership of the predictors, which all run on this hart's branch
-  // stream; an empty list disables branch prediction.  If roi_only, only
-  // user-mode branches between the FireSim start and end triggers count.
+  // stream; an empty list disables branch prediction.  See bp_options_t for
+  // how they are driven (ROI, packet history, slot predicts, update lag).
   void set_branch_predictors(const std::vector<branch_predictor_t*>& bps,
-                             bool roi_only = false);
+                             const bp_options_t& opts = bp_options_t());
   std::vector<std::string> get_branch_predictor_names() const;
-  // Prints the accuracy line of this hart's predictor called name.
+  // Prints this hart's report for the predictor called name.
   void print_branch_predictor_stats(const std::string& name) const;
+  void print_branch_predictor_config() const { bpred.print_config(); }
   void enable_log_commits();
   bool get_log_commits_enabled() const { return log_commits_enabled; }
   void reset();
@@ -427,15 +428,8 @@ private:
   unsigned ziccid_flush_count = 0;
   static const unsigned ZICCID_FLUSH_PERIOD = 10;
 
-  struct branch_predictor_state_t {
-    std::unique_ptr<branch_predictor_t> predictor;
-    uint64_t missed_branches;
-  };
-  std::vector<branch_predictor_state_t> branch_predictors;
-  bool branch_predictor_roi_only = false;
+  bp_model_t bpred;
   bool branch_predictor_in_roi = false;
-  uint64_t branch_history = 0;
-  uint64_t total_branches = 0;
 
   void take_pending_interrupt() { take_interrupt(state.mip->read() & state.mie->read()); }
   void take_interrupt(reg_t mask); // take first enabled interrupt in mask

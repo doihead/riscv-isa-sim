@@ -143,37 +143,20 @@ void processor_t::set_histogram(bool value)
 }
 
 void processor_t::set_branch_predictors(const std::vector<branch_predictor_t*>& bps,
-                                        bool roi_only)
+                                        const bp_options_t& opts)
 {
-  branch_predictors.clear();
-  branch_predictor_roi_only = roi_only;
   branch_predictor_in_roi = false;
-  branch_history = 0;
-  total_branches = 0;
-  for (auto bp : bps) {
-    branch_predictors.push_back({std::unique_ptr<branch_predictor_t>(bp), 0});
-    bp->initialize_branch_predictor();
-  }
+  bpred.configure(opts, bps);
 }
 
 std::vector<std::string> processor_t::get_branch_predictor_names() const
 {
-  std::vector<std::string> names;
-  for (auto& bp : branch_predictors)
-    names.push_back(bp.predictor->name());
-  return names;
+  return bpred.names();
 }
 
 void processor_t::print_branch_predictor_stats(const std::string& name) const
 {
-  for (auto& bp : branch_predictors) {
-    if (name != bp.predictor->name())
-      continue;
-    fprintf(stderr, "branch predictor '%s': core %3" PRIu32 ": %" PRIu64
-            " branches, %" PRIu64 " mispredicted, accuracy %.4f%%\n",
-            bp.predictor->name(), id, total_branches, bp.missed_branches,
-            total_branches ? 100.0 * (total_branches - bp.missed_branches) / total_branches : 0.0);
-  }
+  bpred.print(name.c_str(), id);
 }
 
 void processor_t::enable_log_commits()

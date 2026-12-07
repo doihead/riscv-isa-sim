@@ -1,0 +1,116 @@
+// See LICENSE for license details.
+
+#ifndef _RISCV_BP_MODEL_H
+#define _RISCV_BP_MODEL_H
+
+#include "branch_predictor.h"
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+// How the predictors are driven.  The defaults reproduce the original
+// behavior: one history bit per conditional branch, predict then update at
+// once.  The other settings model how BOOM's frontend drives a predictor
+// (see the CS152 SwBranchPredictorBank and GlobalHistory):
+//   packet_history  the global history shifts at most one bit per fetch
+//                   packet: 1 if the packet ends in a taken conditional
+//                   branch, else 0 if it holds a not-taken one; every branch
+//                   in a packet is predicted and updated with the history
+//                   from the start of its packet.
+//   slot_predicts   every halfword slot of a packet is predicted once, with
+//                   the packet's history, including slots that hold no
+//                   branch; a branch uses its slot's prediction.  Predictors
+//                   that change state in predict_branch() pay for it here,
+//                   as they would in RTL.
+//   update_lag      updates are applied this many branches late, at the
+//                   start of a later packet (or branch), since in hardware
+//                   younger branches are predicted before older ones commit.
+struct bp_options_t {
+  bool roi_only = false;
+  bool packet_history = false;
+  bool slot_predicts = false;
+  unsigned fetch_bytes = 8;  // BOOM fetchWidth (halfwords) * 2
+  unsigned update_lag = 0;
+  // Bounded report printed at exit, per predictor:
+  unsigned report_sites = 32;      // its worst branch sites
+  unsigned report_snapshots = 8;   // sampled mispredictions, with context
+  unsigned report_depth = 32;      // branches of context per snapshot
+};
+
+// Runs a hart's predictors over its committed branch stream and keeps the
+// statistics reported at exit.
+class bp_model_t
+{
+ public:
+  // Takes ownership of the predictors and initializes them.
+  void configure(const bp_options_t& opts, const std::vector<branch_predictor_t*>& bps);
+  bool enabled() const { return !preds.empty(); }
+  const bp_options_t& options() const { return opts; }
+  std::vector<std::string> names() const;
+
+  // Call for every counted instruction (after it executes), then also
+  // on_branch() if it was a conditional branch.
+  void on_insn(uint64_t pc, unsigned len)
+  {
+    insns++;
+    if (track_packets && (!packet_open || pc != next_pc || pc / opts.fetch_bytes != block))
+      open_packet(pc);
+    next_pc = pc + len;
+  }
+  void on_branch(uint64_t pc, bool taken);
+
+  // The original one-line summary, then the bpred-* report lines.
+  void print(const char* name, uint32_t core) const;
+  void print_config() const;
+
+ private:
+  struct update_t { uint64_t pc, hist; unsigned char taken; };
+  struct ring_entry_t { uint64_t pc; uint32_t miss_mask; unsigned char taken; };
+  struct snapshot_t {
+    uint64_t pc, branch;   // site and index of the mispredicted branch
+    uint32_t lhist;        // the site's own last outcomes, newest in bit 0
+    unsigned lhist_len;
+    std::vector<ring_entry_t> trace;  // oldest first; the last one is this branch
+  };
+  struct site_t {
+    uint64_t count = 0, taken = 0;
+    uint32_t lhist = 0;
+    std::vector<uint64_t> missed;  // per predictor
+  };
+  struct pred_t {
+    std::unique_ptr<branch_predictor_t> bp;
+    uint64_t missed = 0;
+    std::vector<snapshot_t> snapshots;
+  };
+
+  void open_packet(uint64_t pc);
+  void drain_updates(size_t keep);
+  void take_snapshot(size_t p, uint64_t pc, const site_t& site);
+
+  bp_options_t opts;
+  std::vector<pred_t> preds;
+  bool track_packets = false;
+  static const uint64_t HIST_MASK = 0xffffffffull;  // globalHistoryLength = 32
+
+  uint64_t insns = 0, branches = 0;
+  uint64_t hist = 0;  // global history, newest outcome in bit 0
+
+  // Current fetch packet.
+  bool packet_open = false;
+  bool packet_predicted = false;
+  bool packet_saw_not_taken = false;
+  uint64_t block = 0, next_pc = 0, packet_hist = 0;
+  std::vector<unsigned char> slot_preds;  // [predictor][slot]
+
+  std::vector<update_t> pending;  // oldest first
+  size_t pending_head = 0;
+
+  std::unordered_map<uint64_t, site_t> sites;
+  std::vector<ring_entry_t> ring;  // last report_depth branches
+  uint64_t ring_count = 0;
+  uint64_t rng = 0x9e3779b97f4a7c15ull;
+};
+
+#endif

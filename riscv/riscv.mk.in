@@ -19,6 +19,7 @@ riscv_install_hdrs = \
 	abstract_device.h \
 	abstract_interrupt_controller.h \
 	branch_predictor.h \
+	bp_model.h \
 	cachesim.h \
 	cfg.h \
 	common.h \
@@ -53,6 +54,7 @@ riscv_precompiled_hdrs = \
 
 riscv_srcs = \
 	branch_predictors.cc \
+	bp_model.cc \
 	processor.cc \
 	execute.cc \
 	dts.cc \

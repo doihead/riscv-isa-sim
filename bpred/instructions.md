@@ -22,3 +22,20 @@ build/spike --isa=rv32imac --branch-predictor-list=bpred/predictors.list prog.ri
 
 6. Count only the benchmark
 Add --branch-predictor-roi to make the predictors see only user-mode branches between the FireSim start and end triggers. Boot, the kernel (including syscalls and interrupts during the run) and everything outside the triggers are skipped, and the global history only contains those branches. In the guest, run firesim-start-trigger right before the code to measure and firesim-end-trigger right after it (br-base ships both in /usr/bin); they execute addi x0,x1,0 and addi x0,x2,0. Without this flag every branch counts, as before. The trigger state is kept per hart, so use one hart (-p1) when the measured program could otherwise move between harts.
+
+7. Drive the predictors the way BOOM does
+By default every conditional branch adds one bit to the 32-bit global history, and each branch is predicted and then updated at once. BOOM's frontend (CS152 SwBranchPredictorBank) differs, and its accuracy differs with it:
+--branch-predictor-history=packet     the history shifts at most one bit per fetch packet: 1 if the packet ends in a taken conditional branch, else 0 if it holds a not-taken one. Every branch in a packet is predicted and updated with the history from the start of its packet.
+--branch-predictor-fetch-bytes=<n>    fetch packet size (default 8, BOOM fetchWidth=4).
+--branch-predictor-slot-predicts      predict_branch() is called once for every halfword slot of a packet, with the packet's history, also for slots that hold no branch; a branch uses its slot's prediction. A predictor that changes state in predict_branch() is penalized as it would be in RTL.
+--branch-predictor-update-lag=<n>     updates are applied <n> branches late, at the start of a later packet, since younger branches are predicted before older ones commit.
+--branch-predictor-boom               all of the above with the calibrated defaults: packet history, slot predicts, update lag 2.
+Without these flags the results are as before. With --branch-predictor-boom the results match bp-chia's replay_hw.cc exactly on the same branch stream (checked on the 7 CS152 lab 3 benchmarks, for a bimodal and a TAGE-SC predictor, per site).
+
+8. Report
+After each predictor's accuracy line, spike prints machine-readable lines (to stderr; FireMarshal puts them in runOutput/<launch>/<job>/uartlog):
+bpred-config  history=packet fetch_bytes=8 update_lag=2 slot_predicts=1 roi=1 predictors=N     (once)
+bpred-summary name=P core=C insns=I branches=B mispredicted=M mpki=X accuracy=A
+bpred-site    name=P core=C rank=R pc=0x.. count=N taken=T mispredicted=M                      (its worst sites)
+bpred-snap    name=P core=C k=K pc=0x.. branch=I lhist=TNT.. trace=pc:T,pc:N!,..               (sampled mispredictions)
+insns counts the instructions that were in the ROI (all, without --branch-predictor-roi), so mpki is per kilo-instruction of the benchmark. A snapshot is one of the predictor's mispredictions, sampled uniformly over the run (so most come from its worst sites): lhist is that site's own previous outcomes, oldest first; trace is the branches before it, oldest first, ending with the mispredicted branch, each pc:T|N with ! where this predictor mispredicted. The report is bounded: --branch-predictor-report-sites=<n> (default 32), --branch-predictor-report-snapshots=<n> (default 8) and --branch-predictor-report-depth=<n> branches per snapshot (default 32) per predictor; 0 turns a part off.

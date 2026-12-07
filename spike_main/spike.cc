@@ -74,6 +74,27 @@ static void help(int exit_code = 1)
   fprintf(stderr, "  --branch-predictor-roi  Only predict user-mode branches between the FireSim\n");
   fprintf(stderr, "                          start and end triggers (addi x0,x1,0 / addi x0,x2,0,\n");
   fprintf(stderr, "                          run by firesim-start-trigger / firesim-end-trigger).\n");
+  fprintf(stderr, "  --branch-predictor-history=branch|packet\n");
+  fprintf(stderr, "                        Global history: one bit per conditional branch\n");
+  fprintf(stderr, "                          [default], or at most one bit per fetch packet, as\n");
+  fprintf(stderr, "                          BOOM keeps it (branches use their packet's history)\n");
+  fprintf(stderr, "  --branch-predictor-fetch-bytes=<n>\n");
+  fprintf(stderr, "                        Fetch packet size in bytes, a power of 2 [default 8]\n");
+  fprintf(stderr, "  --branch-predictor-slot-predicts\n");
+  fprintf(stderr, "                        Predict every halfword slot of a packet once, as BOOM's\n");
+  fprintf(stderr, "                          frontend does; a branch uses its slot's prediction\n");
+  fprintf(stderr, "  --branch-predictor-update-lag=<n>\n");
+  fprintf(stderr, "                        Apply updates <n> branches late [default 0]\n");
+  fprintf(stderr, "  --branch-predictor-boom Same as --branch-predictor-history=packet\n");
+  fprintf(stderr, "                          --branch-predictor-slot-predicts\n");
+  fprintf(stderr, "                          --branch-predictor-update-lag=2\n");
+  fprintf(stderr, "  --branch-predictor-report-sites=<n>\n");
+  fprintf(stderr, "                        Per predictor, report its <n> worst sites [default 32]\n");
+  fprintf(stderr, "  --branch-predictor-report-snapshots=<n>\n");
+  fprintf(stderr, "                        Per predictor, report <n> sampled mispredictions with\n");
+  fprintf(stderr, "                          the branches before them [default 8]\n");
+  fprintf(stderr, "  --branch-predictor-report-depth=<n>\n");
+  fprintf(stderr, "                        Branches of context per snapshot [default 32]\n");
   fprintf(stderr, "  --rbb-port=<port>     Listen on <port> for remote bitbang connection\n");
   fprintf(stderr, "  --dump-dts            Print device tree string and exit\n");
   fprintf(stderr, "  --dtb=<path>          Use specified device tree blob [default: auto-generate]\n");
@@ -335,7 +356,7 @@ int main(int argc, char** argv)
   bool histogram = false;
   std::vector<std::string> branch_predictor_names;
   const char* branch_predictor_list = nullptr;
-  bool branch_predictor_roi = false;
+  bp_options_t bp_opts;
   bool log = false;
   bool UNUSED socket = false;  // command line option -s
   bool dump_dts = false;
@@ -478,7 +499,40 @@ int main(int argc, char** argv)
   parser.option(0, "branch-predictor-list", 1,
                 [&](const char* s){branch_predictor_list = s;});
   parser.option(0, "branch-predictor-roi", 0,
-                [&](const char UNUSED *s){branch_predictor_roi = true;});
+                [&](const char UNUSED *s){bp_opts.roi_only = true;});
+  parser.option(0, "branch-predictor-history", 1, [&](const char* s){
+    if (!strcmp(s, "packet"))
+      bp_opts.packet_history = true;
+    else if (!strcmp(s, "branch"))
+      bp_opts.packet_history = false;
+    else {
+      fprintf(stderr, "--branch-predictor-history must be branch or packet\n");
+      exit(-1);
+    }
+  });
+  parser.option(0, "branch-predictor-fetch-bytes", 1, [&](const char* s){
+    unsigned long n = strtoul(s, 0, 0);
+    if (n < 2 || n > 64 || (n & (n - 1))) {
+      fprintf(stderr, "--branch-predictor-fetch-bytes must be a power of 2 from 2 to 64\n");
+      exit(-1);
+    }
+    bp_opts.fetch_bytes = n;
+  });
+  parser.option(0, "branch-predictor-slot-predicts", 0,
+                [&](const char UNUSED *s){bp_opts.slot_predicts = true;});
+  parser.option(0, "branch-predictor-update-lag", 1,
+                [&](const char* s){bp_opts.update_lag = strtoul(s, 0, 0);});
+  parser.option(0, "branch-predictor-boom", 0, [&](const char UNUSED *s){
+    bp_opts.packet_history = true;
+    bp_opts.slot_predicts = true;
+    bp_opts.update_lag = 2;
+  });
+  parser.option(0, "branch-predictor-report-sites", 1,
+                [&](const char* s){bp_opts.report_sites = strtoul(s, 0, 0);});
+  parser.option(0, "branch-predictor-report-snapshots", 1,
+                [&](const char* s){bp_opts.report_snapshots = strtoul(s, 0, 0);});
+  parser.option(0, "branch-predictor-report-depth", 1,
+                [&](const char* s){bp_opts.report_depth = strtoul(s, 0, 0);});
 
   auto argv1 = parser.parse(argv);
   std::vector<std::string> htif_args(argv1, (const char*const*)argv + argc);
@@ -606,7 +660,7 @@ int main(int argc, char** argv)
   s.set_debug(debug);
   s.configure_log(log, log_commits);
   s.set_histogram(histogram);
-  s.set_branch_predictors(branch_predictor_factories, branch_predictor_roi);
+  s.set_branch_predictors(branch_predictor_factories, bp_opts);
 
   auto return_code = s.run();
   s.print_branch_predictor_stats();
