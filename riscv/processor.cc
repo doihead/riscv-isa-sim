@@ -142,9 +142,12 @@ void processor_t::set_histogram(bool value)
   histogram_enabled = value;
 }
 
-void processor_t::set_branch_predictors(const std::vector<branch_predictor_t*>& bps)
+void processor_t::set_branch_predictors(const std::vector<branch_predictor_t*>& bps,
+                                        bool roi_only)
 {
   branch_predictors.clear();
+  branch_predictor_roi_only = roi_only;
+  branch_predictor_in_roi = false;
   branch_history = 0;
   total_branches = 0;
   for (auto bp : bps) {

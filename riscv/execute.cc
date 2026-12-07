@@ -164,6 +164,21 @@ inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn)
   const int xlen = state.last_inst_xlen;
   const uint64_t bits = insn.bits();
 
+  // With --branch-predictor-roi, only user-mode branches between the FireSim
+  // start trigger (addi x0, x1, 0) and end trigger (addi x0, x2, 0) count.
+  if (branch_predictor_roi_only) {
+    if (bits == 0x00008013) {
+      branch_predictor_in_roi = true;
+      return;
+    }
+    if (bits == 0x00010013) {
+      branch_predictor_in_roi = false;
+      return;
+    }
+    if (!branch_predictor_in_roi || state.prv != PRV_U)
+      return;
+  }
+
   // Conditional branches don't write registers, so the source operands still
   // hold the values the branch condition was evaluated with.
   auto xreg = [&](uint64_t r) -> reg_t { return state.XPR[r]; };

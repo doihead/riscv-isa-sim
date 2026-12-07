@@ -71,6 +71,9 @@ static void help(int exit_code = 1)
   fprintf(stderr, "                          per line ('#' comments); each is also looked for\n");
   fprintf(stderr, "                          as <dir of file>/build/lib<name>.so. At most %d\n", MAX_BRANCH_PREDICTORS);
   fprintf(stderr, "                          predictors in total.\n");
+  fprintf(stderr, "  --branch-predictor-roi  Only predict user-mode branches between the FireSim\n");
+  fprintf(stderr, "                          start and end triggers (addi x0,x1,0 / addi x0,x2,0,\n");
+  fprintf(stderr, "                          run by firesim-start-trigger / firesim-end-trigger).\n");
   fprintf(stderr, "  --rbb-port=<port>     Listen on <port> for remote bitbang connection\n");
   fprintf(stderr, "  --dump-dts            Print device tree string and exit\n");
   fprintf(stderr, "  --dtb=<path>          Use specified device tree blob [default: auto-generate]\n");
@@ -332,6 +335,7 @@ int main(int argc, char** argv)
   bool histogram = false;
   std::vector<std::string> branch_predictor_names;
   const char* branch_predictor_list = nullptr;
+  bool branch_predictor_roi = false;
   bool log = false;
   bool UNUSED socket = false;  // command line option -s
   bool dump_dts = false;
@@ -473,6 +477,8 @@ int main(int argc, char** argv)
                 [&](const char* s){branch_predictor_names.push_back(s);});
   parser.option(0, "branch-predictor-list", 1,
                 [&](const char* s){branch_predictor_list = s;});
+  parser.option(0, "branch-predictor-roi", 0,
+                [&](const char UNUSED *s){branch_predictor_roi = true;});
 
   auto argv1 = parser.parse(argv);
   std::vector<std::string> htif_args(argv1, (const char*const*)argv + argc);
@@ -600,7 +606,7 @@ int main(int argc, char** argv)
   s.set_debug(debug);
   s.configure_log(log, log_commits);
   s.set_histogram(histogram);
-  s.set_branch_predictors(branch_predictor_factories);
+  s.set_branch_predictors(branch_predictor_factories, branch_predictor_roi);
 
   auto return_code = s.run();
   s.print_branch_predictor_stats();

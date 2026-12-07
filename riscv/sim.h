@@ -42,8 +42,10 @@ public:
   int run();
   void set_debug(bool value);
   void set_histogram(bool value);
-  // Create one predictor per hart from each factory.
-  void set_branch_predictors(const std::vector<branch_predictor_factory_t>& factories);
+  // Create one predictor per hart from each factory.  If roi_only, only
+  // user-mode branches between the FireSim start and end triggers count.
+  void set_branch_predictors(const std::vector<branch_predictor_factory_t>& factories,
+                             bool roi_only = false);
   // Print each predictor's accuracy, in the order given, then by core.
   void print_branch_predictor_stats() const;
   void add_device(reg_t addr, std::shared_ptr<abstract_device_t> dev);

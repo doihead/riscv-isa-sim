@@ -324,13 +324,14 @@ void sim_t::set_histogram(bool value)
   }
 }
 
-void sim_t::set_branch_predictors(const std::vector<branch_predictor_factory_t>& factories)
+void sim_t::set_branch_predictors(const std::vector<branch_predictor_factory_t>& factories,
+                                  bool roi_only)
 {
   for (size_t i = 0; i < procs.size(); i++) {
     std::vector<branch_predictor_t*> bps;
     for (auto& factory : factories)
       bps.push_back(factory());
-    procs[i]->set_branch_predictors(bps);
+    procs[i]->set_branch_predictors(bps, roi_only);
   }
 }
 

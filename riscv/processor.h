@@ -265,8 +265,10 @@ public:
   void set_debug(bool value);
   void set_histogram(bool value);
   // Takes ownership of the predictors, which all run on this hart's branch
-  // stream; an empty list disables branch prediction.
-  void set_branch_predictors(const std::vector<branch_predictor_t*>& bps);
+  // stream; an empty list disables branch prediction.  If roi_only, only
+  // user-mode branches between the FireSim start and end triggers count.
+  void set_branch_predictors(const std::vector<branch_predictor_t*>& bps,
+                             bool roi_only = false);
   std::vector<std::string> get_branch_predictor_names() const;
   // Prints the accuracy line of this hart's predictor called name.
   void print_branch_predictor_stats(const std::string& name) const;
@@ -430,6 +432,8 @@ private:
     uint64_t missed_branches;
   };
   std::vector<branch_predictor_state_t> branch_predictors;
+  bool branch_predictor_roi_only = false;
+  bool branch_predictor_in_roi = false;
   uint64_t branch_history = 0;
   uint64_t total_branches = 0;
 
