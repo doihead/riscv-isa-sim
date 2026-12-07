@@ -362,3 +362,35 @@ ns16550_t* ns16550_parse_from_fdt(const void* fdt, const sim_t* sim, reg_t* base
 }
 
 REGISTER_BUILTIN_DEVICE(ns16550, ns16550_parse_from_fdt, ns16550_generate_dts)
+
+void ns16550_t::save(std::ostream& o) const
+{
+  o << "regs " << unsigned(dll) << " " << unsigned(dlm) << " " << unsigned(iir) << " "
+    << unsigned(ier) << " " << unsigned(fcr) << " " << unsigned(lcr) << " " << unsigned(mcr) << " "
+    << unsigned(lsr) << " " << unsigned(msr) << " " << unsigned(scr) << "\n";
+  o << "backoff " << backoff_counter << "\n";
+  std::queue<uint8_t> q = rx_queue;
+  while (!q.empty()) {
+    o << "rx " << unsigned(q.front()) << "\n";
+    q.pop();
+  }
+}
+
+void ns16550_t::restore(std::istream& in)
+{
+  rx_queue = std::queue<uint8_t>();
+  std::string key;
+  while (in >> key) {
+    unsigned v[10];
+    if (key == "regs") {
+      for (auto& x : v) in >> x;
+      dll = v[0]; dlm = v[1]; iir = v[2]; ier = v[3]; fcr = v[4];
+      lcr = v[5]; mcr = v[6]; lsr = v[7]; msr = v[8]; scr = v[9];
+    } else if (key == "backoff") {
+      in >> backoff_counter;
+    } else if (key == "rx") {
+      in >> v[0];
+      rx_queue.push(v[0]);
+    }
+  }
+}

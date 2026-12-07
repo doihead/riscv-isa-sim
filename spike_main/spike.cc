@@ -94,6 +94,15 @@ static void help(int exit_code = 1)
   fprintf(stderr, "                          for <measure> instructions, counted in the ROI (k/M/G\n");
   fprintf(stderr, "                          suffixes allowed). 'count' never calls a predictor and\n");
   fprintf(stderr, "                          only reports the ROI's instruction and branch counts\n");
+  fprintf(stderr, "  --branch-predictor-exit-after-windows\n");
+  fprintf(stderr, "                        Stop the simulation when the last window ends\n");
+  fprintf(stderr, "  --checkpoint=<dir>@<pos>[,<pos>...]\n");
+  fprintf(stderr, "                        Save the whole system to <dir>/ckpt<k> when the counted\n");
+  fprintf(stderr, "                          instructions reach each <pos> (k/M/G suffixes), then\n");
+  fprintf(stderr, "                          stop after the last one. Needs a branch predictor\n");
+  fprintf(stderr, "                          (e.g. --branch-predictor-windows=count)\n");
+  fprintf(stderr, "  --restore=<dir>       Start from checkpoint <dir> (same binary, -p, -m, --isa\n");
+  fprintf(stderr, "                          and devices as when it was saved)\n");
   fprintf(stderr, "  --branch-predictor-progress=<n>\n");
   fprintf(stderr, "                        Print a bpred-progress line every <n> counted\n");
   fprintf(stderr, "                          instructions (k/M/G suffixes allowed)\n");
@@ -366,6 +375,7 @@ int main(int argc, char** argv)
   std::vector<std::string> branch_predictor_names;
   const char* branch_predictor_list = nullptr;
   bp_options_t bp_opts;
+  std::string checkpoint_dir, restore_dir;
   bool log = false;
   bool UNUSED socket = false;  // command line option -s
   bool dump_dts = false;
@@ -572,6 +582,33 @@ int main(int argc, char** argv)
       if (*p++ != ',') bad();
     }
   });
+  parser.option(0, "branch-predictor-exit-after-windows", 0,
+                [&](const char UNUSED *s){bp_opts.exit_after_windows = true;});
+  parser.option(0, "checkpoint", 1, [&](const char* s){
+    const char* at = strchr(s, '@');
+    if (!at || at == s) {
+      fprintf(stderr, "--checkpoint: expected <dir>@<pos>[,<pos>...]\n");
+      exit(-1);
+    }
+    checkpoint_dir.assign(s, at - s);
+    bp_opts.checkpoints.clear();
+    for (const char* p = at + 1; *p; ) {
+      char* end;
+      uint64_t v = strtoull(p, &end, 10);
+      if (end == p) { fprintf(stderr, "--checkpoint: bad position in '%s'\n", s); exit(-1); }
+      if (*end == 'k') { v *= 1000ull; end++; }
+      else if (*end == 'M') { v *= 1000000ull; end++; }
+      else if (*end == 'G') { v *= 1000000000ull; end++; }
+      if (!bp_opts.checkpoints.empty() && v <= bp_opts.checkpoints.back()) {
+        fprintf(stderr, "--checkpoint: positions must increase\n");
+        exit(-1);
+      }
+      bp_opts.checkpoints.push_back(v);
+      p = *end == ',' ? end + 1 : end;
+      if (*end && *end != ',') { fprintf(stderr, "--checkpoint: bad position in '%s'\n", s); exit(-1); }
+    }
+  });
+  parser.option(0, "restore", 1, [&](const char* s){restore_dir = s;});
   parser.option(0, "branch-predictor-progress", 1, [&](const char* s){
     char* end;
     uint64_t v = strtoull(s, &end, 10);
@@ -714,7 +751,13 @@ int main(int argc, char** argv)
   s.set_debug(debug);
   s.configure_log(log, log_commits);
   s.set_histogram(histogram);
+  if ((!checkpoint_dir.empty() || !restore_dir.empty()) && branch_predictor_factories.empty()) {
+    fprintf(stderr, "--checkpoint/--restore need a branch predictor (it counts the instructions)\n");
+    exit(-1);
+  }
   s.set_branch_predictors(branch_predictor_factories, bp_opts);
+  s.set_checkpoint_dir(checkpoint_dir);
+  s.set_restore_dir(restore_dir);
 
   auto return_code = s.run();
   s.print_branch_predictor_stats();

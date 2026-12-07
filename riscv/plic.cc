@@ -1,4 +1,5 @@
 #include <sys/time.h>
+#include <cstring>
 #include <sstream>
 #include "devices.h"
 #include "processor.h"
@@ -437,3 +438,49 @@ plic_t* plic_parse_from_fdt(const void* fdt, const sim_t* sim, reg_t* base, cons
 }
 
 REGISTER_BUILTIN_DEVICE(plic, plic_parse_from_fdt, plic_generate_dts)
+
+void plic_t::save(std::ostream& o) const
+{
+  for (uint32_t i = 0; i < PLIC_MAX_DEVICES; i++)
+    if (priority[i])
+      o << "priority " << i << " " << unsigned(priority[i]) << "\n";
+  for (uint32_t w = 0; w < PLIC_MAX_DEVICES / 32; w++)
+    if (level[w])
+      o << "level " << w << " " << level[w] << "\n";
+  for (size_t c = 0; c < contexts.size(); c++) {
+    const plic_context_t& x = contexts[c];
+    o << "threshold " << c << " " << unsigned(x.priority_threshold) << "\n";
+    for (uint32_t w = 0; w < PLIC_MAX_DEVICES / 32; w++) {
+      if (x.enable[w]) o << "enable " << c << " " << w << " " << x.enable[w] << "\n";
+      if (x.pending[w]) o << "pending " << c << " " << w << " " << x.pending[w] << "\n";
+      if (x.claimed[w]) o << "claimed " << c << " " << w << " " << x.claimed[w] << "\n";
+    }
+    for (uint32_t i = 0; i < PLIC_MAX_DEVICES; i++)
+      if (x.pending_priority[i])
+        o << "pending_priority " << c << " " << i << " " << unsigned(x.pending_priority[i]) << "\n";
+  }
+}
+
+void plic_t::restore(std::istream& in)
+{
+  memset(priority, 0, sizeof priority);
+  memset(level, 0, sizeof level);
+  for (auto& x : contexts) {
+    x.priority_threshold = 0;
+    memset(x.enable, 0, sizeof x.enable);
+    memset(x.pending, 0, sizeof x.pending);
+    memset(x.pending_priority, 0, sizeof x.pending_priority);
+    memset(x.claimed, 0, sizeof x.claimed);
+  }
+  std::string key;
+  while (in >> key) {
+    uint64_t a, b, c;
+    if (key == "priority") { in >> a >> b; priority[a] = b; }
+    else if (key == "level") { in >> a >> b; level[a] = b; }
+    else if (key == "threshold") { in >> a >> b; contexts.at(a).priority_threshold = b; }
+    else if (key == "enable") { in >> a >> b >> c; contexts.at(a).enable[b] = c; }
+    else if (key == "pending") { in >> a >> b >> c; contexts.at(a).pending[b] = c; }
+    else if (key == "claimed") { in >> a >> b >> c; contexts.at(a).claimed[b] = c; }
+    else if (key == "pending_priority") { in >> a >> b >> c; contexts.at(a).pending_priority[b] = c; }
+  }
+}

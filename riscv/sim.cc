@@ -452,6 +452,33 @@ void sim_t::idle()
   if (done())
     return;
 
+  if (!restore_dir.empty()) {
+    restore_checkpoint(restore_dir);
+    // Debugging aid: save again right away; the two state.txt must match.
+    if (getenv("SPIKE_CHECKPOINT_RESAVE"))
+      save_checkpoint(getenv("SPIKE_CHECKPOINT_RESAVE"));
+    restore_dir.clear();
+  }
+  // Checkpoints and early exit happen at the start of a round of slices,
+  // where every hart is between slices.
+  if (current_proc == 0 && current_step == 0) {
+    for (auto p : procs) {
+      bp_model_t& m = p->branch_predictor_model();
+      if (m.checkpoint_due()) {
+        save_checkpoint(checkpoint_dir + "/ckpt" + std::to_string(m.checkpoints_taken()));
+        m.checkpoint_taken();
+        if (m.checkpoints_finished()) {
+          htif_exit(0);
+          return;
+        }
+      }
+      if (m.exit_requested()) {
+        htif_exit(0);
+        return;
+      }
+    }
+  }
+
   if (debug || ctrlc_pressed)
     interactive();
   else {

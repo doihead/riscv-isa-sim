@@ -146,3 +146,26 @@ std::string clint_generate_dts(const sim_t* sim, const std::vector<std::string>&
 }
 
 REGISTER_BUILTIN_DEVICE(clint, clint_parse_from_fdt, clint_generate_dts)
+
+void clint_t::save(std::ostream& o) const
+{
+  o << "mtime " << mtime << "\n";
+  for (auto& kv : mtimecmp)
+    o << "mtimecmp " << kv.first << " " << kv.second << "\n";
+}
+
+void clint_t::restore(std::istream& in)
+{
+  mtimecmp.clear();
+  std::string key;
+  while (in >> key) {
+    if (key == "mtime") {
+      in >> mtime;
+    } else if (key == "mtimecmp") {
+      size_t hart;
+      mtimecmp_t v;
+      in >> hart >> v;
+      mtimecmp[hart] = v;
+    }
+  }
+}

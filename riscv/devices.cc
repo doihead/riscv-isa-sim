@@ -1,5 +1,6 @@
 #include "devices.h"
 #include "mmu.h"
+#include <cstring>
 #include <stdexcept>
 
 mmio_device_map_t& mmio_device_map()
@@ -176,4 +177,31 @@ bool external_sim_device_t::store(reg_t addr, size_t len, const uint8_t* bytes) 
 reg_t external_sim_device_t::size() {
   if (unlikely(external_simulator == nullptr)) return 0;
   return PGSIZE; // TODO: proper size
+}
+
+void mem_t::save_pages(FILE* out) const
+{
+  static const char zero[PGSIZE] = {0};
+  for (auto& entry : sparse_memory_map) {
+    if (memcmp(entry.second, zero, PGSIZE) == 0)
+      continue;
+    uint64_t ppn = entry.first;
+    fwrite(&ppn, sizeof ppn, 1, out);
+    fwrite(entry.second, 1, PGSIZE, out);
+  }
+}
+
+// In place: pages that exist keep their host address (MMU TLBs, including
+// the debug MMU fesvr reads through, cache host pointers into them); pages
+// the checkpoint does not list become zero.
+void mem_t::restore_pages(FILE* in)
+{
+  for (auto& entry : sparse_memory_map)
+    memset(entry.second, 0, PGSIZE);
+  uint64_t ppn;
+  while (fread(&ppn, sizeof ppn, 1, in) == 1) {
+    char* page = contents(ppn << PGSHIFT);
+    if (fread(page, 1, PGSIZE, in) != PGSIZE)
+      throw std::runtime_error("checkpoint: truncated memory image");
+  }
 }

@@ -49,3 +49,11 @@ Positions count the instructions the predictors would see (with --branch-predict
 --branch-predictor-progress=<n> (k/M/G suffixes allowed) prints a line to stderr every <n> counted instructions, so a run's length and speed can be followed in its log before it finishes:
 bpred-progress roi_insns=I roi_branches=B phase=skip|warm|measure|done window=k/K elapsed_s=S mips=M
 mips is the counted-instruction rate since the previous line. With windows, the lines stop after the last window, when spike returns to its fast path; in count mode they continue to the end.
+
+11. Checkpoints
+--checkpoint=<dir>@<pos>[,<pos>...] saves the whole simulated system to <dir>/ckpt0, ckpt1, ... when the counted instructions reach each <pos> (k/M/G suffixes), then stops after the last one. It needs a branch predictor to count (e.g. --branch-predictor-windows=count with --branch-predictor-roi). A checkpoint is taken at the start of the next round of hart slices (at most one 5000-instruction slice per hart later); the bpred-checkpoint line and the checkpoint record the exact position.
+--restore=<dir> starts from such a checkpoint instead of booting; run it with the same binary, --isa, -p, -m and devices. Pass windows by absolute position (the checkpoint's position or later) and --branch-predictor-exit-after-windows to stop after the last window, e.g.
+  spike ... --branch-predictor-windows=20M:50M@<ckpt pos> --branch-predictor-exit-after-windows --restore=<dir>/ckpt3 <bin>
+A checkpoint is <dir>/ckptK/state.txt (every hart's registers and CSRs, the predictor model's position, history and fetch packet, the CLINT, PLIC and UARTs) plus mem<i>.bin.zst (non-zero pages; gzip if zstd is not on PATH). Predictor tables are not saved: windows warm them up. Block devices are not saved, so use disk-less images (FireMarshal's -bin-nodisk).
+A restored run continues exactly as the original would have: on the lab benchmarks (bare metal) and on a SPEC xz Linux run with 4 harts, a window measured after --restore gives the same report, line for line and for every hart, as the same window in an uninterrupted run.
+Debugging: SPIKE_CHECKPOINT_RESAVE=<dir> saves again right after restoring (the two state.txt must be identical); SPIKE_CHECKPOINT_DEBUG=1 prints the HTIF tohost/fromhost words after restoring.

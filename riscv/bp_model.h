@@ -5,6 +5,8 @@
 
 #include "branch_predictor.h"
 #include <cstdint>
+#include <istream>
+#include <ostream>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -51,6 +53,10 @@ struct bp_options_t {
   unsigned report_snapshots = 8;   // sampled mispredictions, with context
   unsigned report_depth = 32;      // branches of context per snapshot
   uint64_t progress = 0;           // print a progress line every this many counted instructions
+  // Checkpoints: positions in the counted stream at which spike saves its
+  // state (taken at the next point where all harts are between slices).
+  std::vector<uint64_t> checkpoints;
+  bool exit_after_windows = false; // stop the simulation once the last window ends
 };
 
 // Runs a hart's predictors over its committed branch stream and keeps the
@@ -63,6 +69,19 @@ class bp_model_t
   bool enabled() const { return !preds.empty(); }
   // False once the last window is over: spike can take its fast path.
   bool active() const { return !preds.empty() && phase != DONE; }
+  // A hart that ran past its windows without measuring anything (e.g. one
+  // restored beyond them, or never in the ROI) does not end the run.
+  bool exit_requested() const { return opts.exit_after_windows && phase == DONE && insns > 0; }
+  // Checkpoints: due once the counted stream reaches the next position.
+  bool checkpoint_due() const { return ckpt_due; }
+  size_t checkpoints_taken() const { return ckpt_next; }
+  bool checkpoints_finished() const { return ckpt_next >= opts.checkpoints.size(); }
+  void checkpoint_taken();
+  uint64_t position() const { return roi_pos; }
+  // The model's own state at a checkpoint: stream position, history and
+  // fetch packet (predictor tables are not saved; windows warm them up).
+  void save(std::ostream& o) const;
+  void restore(std::istream& in);
   const bp_options_t& options() const { return opts; }
   std::vector<std::string> names() const;
 
@@ -75,6 +94,8 @@ class bp_model_t
       advance_phase();
     if (roi_pos == next_progress)
       print_progress();
+    if (roi_pos == next_ckpt_pos)
+      ckpt_due = true;
     if (phase == MEASURE)
       insns++;
     if (track_packets && (!packet_open || pc != next_pc || pc / opts.fetch_bytes != block))
@@ -127,6 +148,9 @@ class bp_model_t
   size_t window = 0;  // the next (or current) window
   size_t windows_measured = 0;
   uint64_t next_progress = UINT64_MAX;
+  size_t ckpt_next = 0;
+  uint64_t next_ckpt_pos = UINT64_MAX;
+  bool ckpt_due = false;
   double start_time = 0, last_time = 0;
   uint64_t last_progress_pos = 0;
 

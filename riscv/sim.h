@@ -42,6 +42,12 @@ public:
   int run();
   void set_debug(bool value);
   void set_histogram(bool value);
+  // Checkpoints (riscv/checkpoint.cc): save at the positions given in
+  // bp_options_t::checkpoints, into <dir>/ckpt<k>; or start from one.
+  void set_checkpoint_dir(const std::string& dir) { checkpoint_dir = dir; }
+  void set_restore_dir(const std::string& dir) { restore_dir = dir; }
+  void save_checkpoint(const std::string& dir);
+  void restore_checkpoint(const std::string& dir);
   // Create one predictor per hart from each factory, driven as opts says.
   void set_branch_predictors(const std::vector<branch_predictor_factory_t>& factories,
                              const bp_options_t& opts);
@@ -100,6 +106,7 @@ private:
   void step(size_t n); // step through simulation
   size_t current_step;
   size_t current_proc;
+  std::string checkpoint_dir, restore_dir;
   bool debug;
   bool histogram_enabled; // provide a histogram of PCs
   bool log;

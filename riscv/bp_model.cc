@@ -27,6 +27,9 @@ void bp_model_t::configure(const bp_options_t& o, const std::vector<branch_predi
   roi_pos = roi_branches = 0;
   window = windows_measured = 0;
   next_progress = opts.progress ? opts.progress : UINT64_MAX;
+  ckpt_next = 0;
+  ckpt_due = false;
+  next_ckpt_pos = opts.checkpoints.empty() ? UINT64_MAX : opts.checkpoints[0];
   start_time = last_time = now_seconds();
   last_progress_pos = 0;
   if (opts.windowed) {
@@ -80,6 +83,43 @@ void bp_model_t::advance_phase()
       next_boundary = UINT64_MAX;
       break;
   }
+}
+
+void bp_model_t::checkpoint_taken()
+{
+  ckpt_due = false;
+  ckpt_next++;
+  next_ckpt_pos = ckpt_next < opts.checkpoints.size() ? opts.checkpoints[ckpt_next] : UINT64_MAX;
+}
+
+void bp_model_t::save(std::ostream& o) const
+{
+  o << "roi_pos " << roi_pos << "\nroi_branches " << roi_branches << "\nhist " << hist
+    << "\npacket " << packet_open << " " << packet_saw_not_taken << " " << block << " "
+    << next_pc << " " << packet_hist << "\n";
+}
+
+// Continue from a checkpoint: positions, history and the open packet as they
+// were. Windows, progress lines and checkpoints before this position are
+// skipped (a window that has already begun starts from here).
+void bp_model_t::restore(std::istream& in)
+{
+  std::string key;
+  while (in >> key) {
+    if (key == "roi_pos") in >> roi_pos;
+    else if (key == "roi_branches") in >> roi_branches;
+    else if (key == "hist") in >> hist;
+    else if (key == "packet")
+      in >> packet_open >> packet_saw_not_taken >> block >> next_pc >> packet_hist;
+  }
+  packet_predicted = false;
+  if (opts.progress)
+    next_progress = (roi_pos / opts.progress + 1) * opts.progress;
+  while (ckpt_next < opts.checkpoints.size() && opts.checkpoints[ckpt_next] <= roi_pos)
+    ckpt_next++;
+  next_ckpt_pos = ckpt_next < opts.checkpoints.size() ? opts.checkpoints[ckpt_next] : UINT64_MAX;
+  start_time = last_time = now_seconds();
+  last_progress_pos = roi_pos;
 }
 
 // One line per opts.progress counted instructions, so a long run can be

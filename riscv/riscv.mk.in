@@ -55,6 +55,7 @@ riscv_precompiled_hdrs = \
 riscv_srcs = \
 	branch_predictors.cc \
 	bp_model.cc \
+	checkpoint.cc \
 	processor.cc \
 	execute.cc \
 	dts.cc \

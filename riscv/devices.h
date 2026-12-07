@@ -5,7 +5,10 @@
 #include "abstract_device.h"
 #include "abstract_interrupt_controller.h"
 #include "platform.h"
+#include <cstdio>
+#include <istream>
 #include <map>
+#include <ostream>
 #include <queue>
 #include <vector>
 #include <utility>
@@ -63,6 +66,9 @@ class mem_t : public abstract_mem_t {
   char* contents(reg_t addr) override;
   reg_t size() override { return sz; }
   void dump(std::ostream& o) override;
+  // Checkpoints: the non-zero pages as (page number, PGSIZE bytes) records.
+  void save_pages(FILE* out) const;
+  void restore_pages(FILE* in);
 
  private:
   bool load_store(reg_t addr, size_t len, uint8_t* bytes, bool store);
@@ -99,6 +105,9 @@ class clint_t : public abstract_device_t {
   void tick(reg_t rtc_ticks) override;
   uint64_t get_mtimecmp(reg_t hartid) { return mtimecmp[hartid]; }
   uint64_t get_mtime() { return mtime; }
+  // Checkpoints: "key value" lines.
+  void save(std::ostream& o) const;
+  void restore(std::istream& in);
  private:
   typedef uint64_t mtime_t;
   typedef uint64_t mtimecmp_t;
@@ -136,6 +145,9 @@ class plic_t : public abstract_device_t, public abstract_interrupt_controller_t 
   bool store(reg_t addr, size_t len, const uint8_t* bytes) override;
   void set_interrupt_level(uint32_t id, int lvl) override;
   reg_t size() override { return PLIC_SIZE; }
+  // Checkpoints: "key value" lines.
+  void save(std::ostream& o) const;
+  void restore(std::istream& in);
  private:
   std::vector<plic_context_t> contexts;
   uint32_t num_ids;
@@ -167,6 +179,9 @@ class ns16550_t : public abstract_device_t {
   bool store(reg_t addr, size_t len, const uint8_t* bytes) override;
   void tick(reg_t rtc_ticks) override;
   reg_t size() override { return NS16550_SIZE; }
+  // Checkpoints: "key value" lines.
+  void save(std::ostream& o) const;
+  void restore(std::istream& in);
  private:
   abstract_interrupt_controller_t *intctrl;
   uint32_t interrupt_id;

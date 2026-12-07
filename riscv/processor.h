@@ -273,6 +273,9 @@ public:
   // Prints this hart's report for the predictor called name.
   void print_branch_predictor_stats(const std::string& name) const;
   void print_branch_predictor_config() const { bpred.print_config(); }
+  bp_model_t& branch_predictor_model() { return bpred; }
+  bool get_branch_predictor_in_roi() const { return branch_predictor_in_roi; }
+  void set_branch_predictor_in_roi(bool in) { branch_predictor_in_roi = in; }
   void enable_log_commits();
   bool get_log_commits_enabled() const { return log_commits_enabled; }
   void reset();
@@ -387,6 +390,7 @@ public:
   const char* get_symbol(uint64_t addr);
 
   void clear_waiting_for_interrupt() { in_wfi = false; };
+  void set_waiting_for_interrupt(bool w) { in_wfi = w; };  // checkpoint restore
   bool is_waiting_for_interrupt() { return in_wfi; };
 
   void check_if_lpad_required();

@@ -568,6 +568,9 @@ class wide_counter_csr_t: public csr_t {
   // Always returns full 64-bit value
   virtual reg_t read() const noexcept override;
   void bump(const reg_t howmuch) noexcept;
+  // Checkpoint restore: set the count without the semantics of a CSR write
+  // (which would make the next bump skip one instruction).
+  void restore(const reg_t v) noexcept { val = v; written = false; }
  protected:
   virtual bool unlogged_write(const reg_t val) noexcept override;
  private:
