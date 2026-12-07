@@ -18,6 +18,15 @@ void bp_model_t::configure(const bp_options_t& o, const std::vector<branch_predi
   slot_preds.assign(preds.size() * (opts.fetch_bytes / 2), 0);
   ring.assign(opts.report_depth, ring_entry_t{});
   insns = branches = hist = ring_count = 0;
+  roi_pos = roi_branches = 0;
+  window = windows_measured = 0;
+  if (opts.windowed) {
+    phase = SKIP;
+    next_boundary = opts.windows.empty() ? UINT64_MAX : opts.windows[0].start;
+  } else {
+    phase = MEASURE;
+    next_boundary = UINT64_MAX;
+  }
   packet_open = packet_predicted = packet_saw_not_taken = false;
   pending.clear();
   pending_head = 0;
@@ -30,6 +39,38 @@ std::vector<std::string> bp_model_t::names() const
   for (auto& p : preds)
     v.push_back(p.bp->name());
   return v;
+}
+
+// Called when the instruction at position next_boundary arrives.
+void bp_model_t::advance_phase()
+{
+  const bp_window_t& w = opts.windows[window];
+  switch (phase) {
+    case SKIP:
+      phase = WARM;
+      next_boundary = w.start + w.warm;
+      break;
+    case WARM:
+      phase = MEASURE;
+      next_boundary = w.start + w.warm + w.measure;
+      ring_count = 0;  // a snapshot's context never spans two windows
+      break;
+    case MEASURE:
+      windows_measured++;
+      drain_updates(0);
+      window++;
+      if (window < opts.windows.size()) {
+        phase = SKIP;
+        next_boundary = opts.windows[window].start;
+      } else {
+        phase = DONE;
+        next_boundary = UINT64_MAX;
+      }
+      break;
+    case DONE:
+      next_boundary = UINT64_MAX;
+      break;
+  }
 }
 
 void bp_model_t::open_packet(uint64_t pc)
@@ -61,12 +102,32 @@ void bp_model_t::drain_updates(size_t keep)
   }
 }
 
+void bp_model_t::update_history(bool taken)
+{
+  if (opts.packet_history) {
+    if (taken) {
+      hist = ((hist << 1) | 1) & HIST_MASK;
+      packet_open = false;  // a taken branch ends the packet
+    } else {
+      packet_saw_not_taken = true;
+    }
+  } else {
+    hist = ((hist << 1) | taken) & HIST_MASK;
+    if (taken)
+      packet_open = false;
+  }
+}
+
 void bp_model_t::on_branch(uint64_t pc, bool taken)
 {
-  branches++;
-  site_t& site = sites[pc];
-  if (site.missed.empty())
-    site.missed.resize(preds.size());
+  roi_branches++;
+  if (phase == SKIP || phase == DONE) {
+    update_history(taken);
+    return;
+  }
+  // Warm-up drives the predictors exactly as a measured window does, but
+  // counts nothing.
+  const bool measure = phase == MEASURE;
 
   // Every branch of a packet is predicted with the packet's history.
   const uint64_t h = opts.packet_history ? packet_hist : hist;
@@ -94,41 +155,36 @@ void bp_model_t::on_branch(uint64_t pc, bool taken)
       pred = slot_preds[p * slots + (pc % opts.fetch_bytes) / 2];
     else
       preds[p].bp->predict_branch(pc, h, &pred);
-    if ((pred != 0) != taken) {
+    if ((pred != 0) != taken)
       miss_mask |= 1u << p;
-      preds[p].missed++;
-      site.missed[p]++;
-    }
   }
 
-  if (!ring.empty()) {
-    ring[ring_count % ring.size()] = {pc, miss_mask, (unsigned char)taken};
-    ring_count++;
+  if (measure) {
+    branches++;
+    site_t& site = sites[pc];
+    if (site.missed.empty())
+      site.missed.resize(preds.size());
     for (size_t p = 0; p < preds.size(); p++)
-      if (miss_mask & (1u << p))
-        take_snapshot(p, pc, site);
+      if (miss_mask & (1u << p)) {
+        preds[p].missed++;
+        site.missed[p]++;
+      }
+    if (!ring.empty()) {
+      ring[ring_count % ring.size()] = {pc, miss_mask, (unsigned char)taken};
+      ring_count++;
+      for (size_t p = 0; p < preds.size(); p++)
+        if (miss_mask & (1u << p))
+          take_snapshot(p, pc, site);
+    }
+    site.count++;
+    site.taken += taken;
+    site.lhist = (site.lhist << 1) | taken;
   }
-
-  site.count++;
-  site.taken += taken;
-  site.lhist = (site.lhist << 1) | taken;
 
   pending.push_back({pc, h, (unsigned char)taken});
   if (opts.update_lag == 0)
     drain_updates(0);
-
-  if (opts.packet_history) {
-    if (taken) {
-      hist = ((hist << 1) | 1) & HIST_MASK;
-      packet_open = false;  // a taken branch ends the packet
-    } else {
-      packet_saw_not_taken = true;
-    }
-  } else {
-    hist = ((hist << 1) | taken) & HIST_MASK;
-    if (taken)
-      packet_open = false;
-  }
+  update_history(taken);
 }
 
 // Reservoir sampling over each predictor's mispredictions, so the snapshots
@@ -162,9 +218,16 @@ void bp_model_t::take_snapshot(size_t p, uint64_t pc, const site_t& site)
 
 void bp_model_t::print_config() const
 {
+  std::string w = "all";
+  if (opts.windowed) {
+    w = opts.windows.empty() ? "count" : "";
+    for (size_t i = 0; i < opts.windows.size(); i++)
+      w += (i ? "," : "") + std::to_string(opts.windows[i].start) + "+" +
+           std::to_string(opts.windows[i].warm) + "+" + std::to_string(opts.windows[i].measure);
+  }
   fprintf(stderr, "bpred-config history=%s fetch_bytes=%u update_lag=%u slot_predicts=%d roi=%d"
-          " predictors=%zu\n", opts.packet_history ? "packet" : "branch", opts.fetch_bytes,
-          opts.update_lag, opts.slot_predicts, opts.roi_only, preds.size());
+          " predictors=%zu windows=%s\n", opts.packet_history ? "packet" : "branch", opts.fetch_bytes,
+          opts.update_lag, opts.slot_predicts, opts.roi_only, preds.size(), w.c_str());
 }
 
 void bp_model_t::print(const char* name, uint32_t core) const
@@ -180,10 +243,15 @@ void bp_model_t::print(const char* name, uint32_t core) const
           " branches, %" PRIu64 " mispredicted, accuracy %.4f%%\n",
           name, core, branches, pr.missed,
           branches ? 100.0 * (branches - pr.missed) / branches : 0.0);
+  // insns/branches are the measured ones; roi_* count the whole stream.  A
+  // window cut short by the end of the run counts as measured.
+  size_t done = windows_measured + (phase == MEASURE && opts.windowed ? 1 : 0);
   fprintf(stderr, "bpred-summary name=%s core=%" PRIu32 " insns=%" PRIu64 " branches=%" PRIu64
-          " mispredicted=%" PRIu64 " mpki=%.4f accuracy=%.4f\n", name, core, insns, branches,
+          " mispredicted=%" PRIu64 " mpki=%.4f accuracy=%.4f roi_insns=%" PRIu64
+          " roi_branches=%" PRIu64 " windows=%zu/%zu\n", name, core, insns, branches,
           pr.missed, insns ? 1000.0 * pr.missed / insns : 0.0,
-          branches ? 100.0 * (branches - pr.missed) / branches : 0.0);
+          branches ? 100.0 * (branches - pr.missed) / branches : 0.0, roi_pos, roi_branches,
+          opts.windowed ? done : 1, opts.windowed ? opts.windows.size() : 1);
 
   // Worst sites: most mispredictions first.
   std::vector<std::pair<uint64_t, const site_t*>> worst;

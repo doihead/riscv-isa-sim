@@ -27,8 +27,21 @@
 //   update_lag      updates are applied this many branches late, at the
 //                   start of a later packet (or branch), since in hardware
 //                   younger branches are predicted before older ones commit.
+// Sampling: instead of the whole run, predictors can see a list of windows,
+// placed by position in the counted (ROI) instruction stream.  A window first
+// warms the predictors for `warm` instructions (predict and update, nothing
+// counted), then measures for `measure` instructions.  Outside the windows no
+// predictor is called, but the global history and fetch packets are still
+// tracked, and predictor state is kept from one window to the next.  After
+// the last window spike goes back to its fast path.
+struct bp_window_t {
+  uint64_t start, warm, measure;
+};
+
 struct bp_options_t {
   bool roi_only = false;
+  bool windowed = false;            // false: measure the whole run
+  std::vector<bp_window_t> windows; // sorted, not overlapping; empty: count only
   bool packet_history = false;
   bool slot_predicts = false;
   unsigned fetch_bytes = 8;  // BOOM fetchWidth (halfwords) * 2
@@ -47,6 +60,8 @@ class bp_model_t
   // Takes ownership of the predictors and initializes them.
   void configure(const bp_options_t& opts, const std::vector<branch_predictor_t*>& bps);
   bool enabled() const { return !preds.empty(); }
+  // False once the last window is over: spike can take its fast path.
+  bool active() const { return !preds.empty() && phase != DONE; }
   const bp_options_t& options() const { return opts; }
   std::vector<std::string> names() const;
 
@@ -54,7 +69,11 @@ class bp_model_t
   // on_branch() if it was a conditional branch.
   void on_insn(uint64_t pc, unsigned len)
   {
-    insns++;
+    uint64_t i = roi_pos++;
+    while (i >= next_boundary)
+      advance_phase();
+    if (phase == MEASURE)
+      insns++;
     if (track_packets && (!packet_open || pc != next_pc || pc / opts.fetch_bytes != block))
       open_packet(pc);
     next_pc = pc + len;
@@ -85,7 +104,10 @@ class bp_model_t
     std::vector<snapshot_t> snapshots;
   };
 
+  enum phase_t { SKIP, WARM, MEASURE, DONE };
+  void advance_phase();
   void open_packet(uint64_t pc);
+  void update_history(bool taken);
   void drain_updates(size_t keep);
   void take_snapshot(size_t p, uint64_t pc, const site_t& site);
 
@@ -94,7 +116,14 @@ class bp_model_t
   bool track_packets = false;
   static const uint64_t HIST_MASK = 0xffffffffull;  // globalHistoryLength = 32
 
-  uint64_t insns = 0, branches = 0;
+  // Position in the counted instruction stream, and the sampling phase.
+  uint64_t roi_pos = 0, roi_branches = 0;
+  phase_t phase = MEASURE;
+  uint64_t next_boundary = UINT64_MAX;
+  size_t window = 0;  // the next (or current) window
+  size_t windows_measured = 0;
+
+  uint64_t insns = 0, branches = 0;  // measured
   uint64_t hist = 0;  // global history, newest outcome in bit 0
 
   // Current fetch packet.

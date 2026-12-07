@@ -88,6 +88,12 @@ static void help(int exit_code = 1)
   fprintf(stderr, "  --branch-predictor-boom Same as --branch-predictor-history=packet\n");
   fprintf(stderr, "                          --branch-predictor-slot-predicts\n");
   fprintf(stderr, "                          --branch-predictor-update-lag=2\n");
+  fprintf(stderr, "  --branch-predictor-windows=<warm>:<measure>@<start>[,<start>...] | count\n");
+  fprintf(stderr, "                        Sample instead of measuring the whole run: at each\n");
+  fprintf(stderr, "                          <start>, warm the predictors for <warm>, then measure\n");
+  fprintf(stderr, "                          for <measure> instructions, counted in the ROI (k/M/G\n");
+  fprintf(stderr, "                          suffixes allowed). 'count' never calls a predictor and\n");
+  fprintf(stderr, "                          only reports the ROI's instruction and branch counts\n");
   fprintf(stderr, "  --branch-predictor-report-sites=<n>\n");
   fprintf(stderr, "                        Per predictor, report its <n> worst sites [default 32]\n");
   fprintf(stderr, "  --branch-predictor-report-snapshots=<n>\n");
@@ -526,6 +532,42 @@ int main(int argc, char** argv)
     bp_opts.packet_history = true;
     bp_opts.slot_predicts = true;
     bp_opts.update_lag = 2;
+  });
+  parser.option(0, "branch-predictor-windows", 1, [&](const char* s){
+    bp_opts.windowed = true;
+    bp_opts.windows.clear();
+    if (!strcmp(s, "count"))
+      return;
+    auto bad = [&](){
+      fprintf(stderr, "--branch-predictor-windows: expected <warm>:<measure>@<start>[,<start>...] "
+              "with increasing, non-overlapping windows, or 'count'; got '%s'\n", s);
+      exit(-1);
+    };
+    auto num = [&](const char*& p) -> uint64_t {
+      char* end;
+      uint64_t v = strtoull(p, &end, 10);
+      if (end == p) bad();
+      if (*end == 'k') { v *= 1000ull; end++; }
+      else if (*end == 'M') { v *= 1000000ull; end++; }
+      else if (*end == 'G') { v *= 1000000000ull; end++; }
+      p = end;
+      return v;
+    };
+    const char* p = s;
+    uint64_t warm = num(p);
+    if (*p++ != ':') bad();
+    uint64_t measure = num(p);
+    if (*p++ != '@' || measure == 0) bad();
+    while (true) {
+      uint64_t start = num(p);
+      if (!bp_opts.windows.empty()) {
+        const bp_window_t& w = bp_opts.windows.back();
+        if (start < w.start + w.warm + w.measure) bad();
+      }
+      bp_opts.windows.push_back({start, warm, measure});
+      if (*p == 0) break;
+      if (*p++ != ',') bad();
+    }
   });
   parser.option(0, "branch-predictor-report-sites", 1,
                 [&](const char* s){bp_opts.report_sites = strtoul(s, 0, 0);});

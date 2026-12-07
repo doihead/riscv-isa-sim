@@ -158,7 +158,7 @@ inline void processor_t::update_histogram(reg_t pc)
 
 inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn)
 {
-  if (!bpred.enabled())
+  if (!bpred.active())
     return;
 
   const int xlen = state.last_inst_xlen;
@@ -266,7 +266,7 @@ static inline reg_t execute_insn_logged(processor_t* p, reg_t pc, insn_fetch_t f
 
 bool processor_t::slow_path() const
 {
-  return debug || state.single_step != state.STEP_NONE || state.debug_mode || bpred.enabled() ||
+  return debug || state.single_step != state.STEP_NONE || state.debug_mode || bpred.active() ||
          log_commits_enabled || histogram_enabled || in_wfi || check_triggers_icount;
 }
 
