@@ -37,7 +37,16 @@ NAMES   := $(sort $(patsubst %_predictor.c,%,$(notdir $(C_SRCS))) \
                   $(patsubst %_predictor.cc,%,$(notdir $(CC_SRCS))))
 LIBS    := $(patsubst %,$(BUILD_DIR)/lib%.so,$(NAMES))
 
-all: $(LIBS)
+# CBP2025 predictors: each directory cbp/<name>/ holds a submission for the
+# CBP2025 simulator (its cond_branch_predictor_interface.cc and other .cc/.h
+# files, unchanged); an optional cbp/<name>/cxxflags adds compiler flags
+# (e.g. -O3 -DUSE_LOG_RBIAS).  cbp_wrapper.cc adapts it to spike, and
+# cbp_compat/ supplies the simulator's lib/sim_common_structs.h.
+CBP_DIR   ?= $(HERE)/cbp
+CBP_NAMES := $(sort $(notdir $(patsubst %/,%,$(wildcard $(CBP_DIR)/*/))))
+CBP_LIBS  := $(patsubst %,$(BUILD_DIR)/lib%.so,$(CBP_NAMES))
+
+all: $(LIBS) $(CBP_LIBS)
 
 # A predictor with preds/<name>_digest.c takes register-file digests
 # (bpred_digest.h): its library also holds the digest functions, and the
@@ -72,12 +81,18 @@ $(BUILD_DIR)/c_bp_wrapper.%.o: $(HERE)/c_bp_wrapper.cc $$(wildcard $(PREDS_DIR)/
 	$(CXX) $(CXXFLAGS) $(WRAP_FLAGS) -DBPRED_NAME=$* \
 	  $(if $(wildcard $(PREDS_DIR)/$*_digest.c),-DBPRED_RD) -MMD -MP -c $< -o $@
 
+$(CBP_LIBS): $(BUILD_DIR)/lib%.so: $$(wildcard $(CBP_DIR)/$$*/*.cc $(CBP_DIR)/$$*/*.h $(CBP_DIR)/$$*/cxxflags) \
+                                     $(HERE)/cbp_wrapper.cc $(SPIKE_INC)/branch_predictor.h | $(BUILD_DIR)
+	$(CXX) -std=c++17 $(CXXFLAGS) -fPIC -fvisibility=hidden $(shell cat $(CBP_DIR)/$*/cxxflags 2>/dev/null) \
+	  -I$(CBP_DIR)/$* -I$(HERE)/cbp_compat -I$(SPIKE_INC) -DBPRED_NAME=$* -shared -o $@ \
+	  $(wildcard $(CBP_DIR)/$*/*.cc) $(HERE)/cbp_wrapper.cc
+
 $(BUILD_DIR):
 	mkdir -p $@
 
 # Remove only what this Makefile produces, in case BUILD_DIR is shared.
 clean:
-	rm -f $(LIBS) $(BUILD_DIR)/*_predictor.o $(BUILD_DIR)/*_predictor.d \
+	rm -f $(LIBS) $(CBP_LIBS) $(BUILD_DIR)/*_predictor.o $(BUILD_DIR)/*_predictor.d \
 	      $(BUILD_DIR)/c_bp_wrapper.*.o $(BUILD_DIR)/c_bp_wrapper.*.d
 
 # Keep the objects, which make would otherwise delete as intermediates.

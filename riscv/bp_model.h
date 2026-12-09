@@ -29,6 +29,13 @@
 //   update_lag      updates are applied this many branches late, at the
 //                   start of a later packet (or branch), since in hardware
 //                   younger branches are predicted before older ones commit.
+//                   With update_lag_insns, the lag counts instructions
+//                   instead: a branch's update is applied before the first
+//                   prediction of a packet that starts at least update_lag
+//                   counted instructions after the branch, so how many
+//                   branches are still pending varies with branch density.
+//   history_bits    width of the global history handed to the predictors
+//                   (BOOM's globalHistoryLength; 64 at most).
 // Sampling: instead of the whole run, predictors can see a list of windows,
 // placed by position in the counted (ROI) instruction stream.  A window first
 // warms the predictors for `warm` instructions (predict and update, nothing
@@ -48,6 +55,8 @@ struct bp_options_t {
   bool slot_predicts = false;
   unsigned fetch_bytes = 8;  // BOOM fetchWidth (halfwords) * 2
   unsigned update_lag = 0;
+  bool update_lag_insns = false;   // update_lag counts instructions, not branches
+  unsigned history_bits = 32;
   // Bounded report printed at exit, per predictor:
   unsigned report_sites = 32;      // its worst branch sites
   unsigned report_snapshots = 8;   // sampled mispredictions, with context
@@ -114,7 +123,11 @@ class bp_model_t
   // xregs: x0-x31 after the branch executed; needed only if tracks_registers().
   void on_branch(uint64_t pc, bool taken, const uint64_t* xregs = nullptr);
   // Digest predictors need each counted instruction's integer register writes.
-  bool tracks_registers() const { return has_digests; }
+  bool tracks_registers() const { return has_digests || has_cbp; }
+  // CBP2025-style predictors (branch_predictor_cbp_t) see every counted
+  // instruction: call on_insn_cbp() after on_insn() and before on_branch().
+  bool has_cbp_predictors() const { return has_cbp; }
+  void on_insn_cbp(const cbp_insn_t& in);
   void on_reg_write(unsigned r) { if (r > 0 && r < 32) prod[r] = roi_pos - 1; }
 
   // The original one-line summary, then the bpred-* report lines.
@@ -122,7 +135,7 @@ class bp_model_t
   void print_config() const;
 
  private:
-  struct update_t { uint64_t pc, hist; unsigned char taken; };
+  struct update_t { uint64_t pc, hist, pos; unsigned char taken; };
   struct ring_entry_t { uint64_t pc; uint32_t miss_mask; unsigned char taken; };
   struct snapshot_t {
     uint64_t pc, branch;   // site and index of the mispredicted branch
@@ -141,6 +154,9 @@ class bp_model_t
     uint64_t digest_regs = 0;             // x1-x31 it digests
     uint32_t digest_mask = 0;
     uint64_t last_mispredict = 0;         // counted position of its last misprediction
+    branch_predictor_cbp_t* cbp = nullptr;  // set if it is a CBP2025-style predictor
+    uint64_t cbp_next_br = 0, cbp_next_val = 0;  // index into cbp_events of its next branch / other execute
+    uint64_t cbp_resolved = 0;            // 1 + position of its last misprediction (0: none)
     reg_digests_t snap = {};              // its view at the current prediction point
     uint64_t missed = 0;
     std::vector<snapshot_t> snapshots;
@@ -152,12 +168,22 @@ class bp_model_t
   void open_packet(uint64_t pc);
   void update_history(bool taken);
   void drain_updates(size_t keep);
+  void drain_updates_before(uint64_t pos);  // updates of branches at or before pos
   void take_snapshot(size_t p, uint64_t pc, const site_t& site);
+  void cbp_execute_upto(pred_t& pr, uint64_t br_limit, uint64_t val_limit, bool all);
+
+  // CBP2025-style predictors: instructions that entered the frontend but
+  // have not executed for every such predictor, oldest first.
+  struct cbp_event_t { cbp_insn_t in; uint32_t pred_taken; };  // bit p: predictor p said taken
+  std::vector<cbp_event_t> cbp_events;
+  uint64_t cbp_base = 0;  // index of cbp_events[0]
+  bool has_cbp = false;
+  void cbp_flush();
 
   bp_options_t opts;
   std::vector<pred_t> preds;
   bool track_packets = false;
-  static const uint64_t HIST_MASK = 0xffffffffull;  // globalHistoryLength = 32
+  uint64_t HIST_MASK = 0xffffffffull;  // history_bits ones
 
   // Position in the counted instruction stream, and the sampling phase.
   uint64_t roi_pos = 0, roi_branches = 0;
@@ -180,6 +206,7 @@ class bp_model_t
   bool packet_predicted = false;
   bool packet_saw_not_taken = false;
   uint64_t block = 0, next_pc = 0, packet_hist = 0;
+  uint64_t packet_pos = 0;  // counted position of the packet's first instruction
   std::vector<unsigned char> slot_preds;  // [predictor][slot]
 
   std::vector<update_t> pending;  // oldest first

@@ -20,6 +20,8 @@ void bp_model_t::configure(const bp_options_t& o, const std::vector<branch_predi
     preds.emplace_back();
     pred_t& pr = preds.back();
     pr.bp.reset(bp);
+    if (branch_predictor_is_cbp(bp->name()))
+      pr.cbp = static_cast<branch_predictor_cbp_t*>(bp);
     if (branch_predictor_has_digests(bp->name())) {
       pr.rd = static_cast<branch_predictor_rd_t*>(bp);
       pr.digest_regs = pr.rd->digest_registers() & 0xfffffffeull;  // x1-x31 (integer only)
@@ -30,9 +32,15 @@ void bp_model_t::configure(const bp_options_t& o, const std::vector<branch_predi
     bp->initialize_branch_predictor();
   }
   has_digests = digest_preds > 0;
+  has_cbp = false;
+  for (auto& p : preds)
+    has_cbp |= p.cbp != nullptr;
+  cbp_events.clear();
+  cbp_base = 0;
   for (auto& x : prod)
     x = NEVER;
   track_packets = opts.packet_history || opts.slot_predicts;
+  HIST_MASK = opts.history_bits >= 64 ? ~0ull : (1ull << opts.history_bits) - 1;
   slot_preds.assign(preds.size() * (opts.fetch_bytes / 2), 0);
   ring.assign(opts.report_depth, ring_entry_t{});
   insns = branches = hist = ring_count = 0;
@@ -106,6 +114,7 @@ void bp_model_t::advance_phase()
     case MEASURE:
       windows_measured++;
       drain_updates(0);
+      cbp_flush();
       window++;
       if (window < opts.windows.size()) {
         phase = SKIP;
@@ -158,6 +167,9 @@ void bp_model_t::restore(std::istream& in)
     }
   }
   packet_predicted = false;
+  hist &= HIST_MASK;
+  packet_hist &= HIST_MASK;
+  packet_pos = roi_pos;
   if (opts.progress)
     next_progress = (roi_pos / opts.progress + 1) * opts.progress;
   while (ckpt_next < opts.checkpoints.size() && opts.checkpoints[ckpt_next] <= roi_pos)
@@ -195,6 +207,7 @@ void bp_model_t::open_packet(uint64_t pc)
   packet_saw_not_taken = false;
   block = pc / opts.fetch_bytes;
   packet_hist = hist;
+  packet_pos = roi_pos - 1;
 }
 
 void bp_model_t::drain_updates(size_t keep)
@@ -205,6 +218,8 @@ void bp_model_t::drain_updates(size_t keep)
     pending_head++;
     size_t k = 0;
     for (auto& p : preds) {
+      if (p.cbp)
+        continue;
       if (p.rd)
         p.rd->update_branch_rd(u.pc, u.hist, &snaps[k++], u.taken);
       else
@@ -220,6 +235,99 @@ void bp_model_t::drain_updates(size_t keep)
     pending_snaps.erase(pending_snaps.begin(), pending_snaps.begin() + pending_head * digest_preds);
     pending_head = 0;
   }
+}
+
+void bp_model_t::drain_updates_before(uint64_t pos)
+{
+  size_t n = pending_head;
+  while (n < pending.size() && pending[n].pos <= pos)
+    n++;
+  drain_updates(pending.size() - n);
+}
+
+// Deliver predictor pr's executes that are due, oldest first: branches at
+// positions < br_limit, other instructions at positions < val_limit, and
+// everything its last misprediction resolved (or everything, if all is set).
+static bool cbp_is_branch(uint8_t cls)
+{
+  return cls == CBP_COND_BRANCH || cls == CBP_UNCOND_DIRECT || cls == CBP_UNCOND_INDIRECT ||
+         cls == CBP_CALL_DIRECT || cls == CBP_CALL_INDIRECT || cls == CBP_RETURN;
+}
+
+void bp_model_t::cbp_execute_upto(pred_t& pr, uint64_t br_limit, uint64_t val_limit, bool all)
+{
+  const uint64_t end = cbp_base + cbp_events.size();
+  const size_t p = &pr - preds.data();
+  auto skip = [&](uint64_t& c, bool want_branch) {
+    while (c < end && cbp_is_branch(cbp_events[c - cbp_base].in.cls) != want_branch)
+      c++;
+  };
+  auto due = [&](uint64_t c, uint64_t limit) {
+    if (c >= end)
+      return false;
+    const uint64_t seq = cbp_events[c - cbp_base].in.seq;
+    return all || seq < limit || seq < pr.cbp_resolved;
+  };
+  for (;;) {
+    skip(pr.cbp_next_br, true);
+    skip(pr.cbp_next_val, false);
+    const bool b = due(pr.cbp_next_br, br_limit), v = due(pr.cbp_next_val, val_limit);
+    if (!b && !v)
+      break;
+    uint64_t& c = (b && (!v || pr.cbp_next_br < pr.cbp_next_val)) ? pr.cbp_next_br : pr.cbp_next_val;
+    const cbp_event_t& ev = cbp_events[c - cbp_base];
+    pr.cbp->cbp_execute(ev.in, (ev.pred_taken >> p) & 1);
+    c++;
+  }
+}
+
+// End of a window: everything in flight executes.
+void bp_model_t::cbp_flush()
+{
+  if (!has_cbp)
+    return;
+  for (auto& pr : preds)
+    if (pr.cbp) {
+      cbp_execute_upto(pr, 0, 0, true);
+      pr.cbp_next_br = pr.cbp_next_val = cbp_base + cbp_events.size();
+      pr.cbp_resolved = 0;
+    }
+  cbp_base += cbp_events.size();
+  cbp_events.clear();
+}
+
+void bp_model_t::on_insn_cbp(const cbp_insn_t& in)
+{
+  if (phase == SKIP || phase == DONE)
+    return;
+  // Branch j has executed when instruction j + max(lag, 1) enters, as the
+  // branch updates of the other predictors (drain_updates_before); any other
+  // instruction j when j + max(lag, digest_delay, 1) enters.
+  const uint64_t lag = std::max<uint64_t>(1, opts.update_lag_insns ? opts.update_lag : 0);
+  const uint64_t vlag = std::max<uint64_t>(lag, opts.digest_delay);
+  const uint64_t br_limit = in.seq >= lag ? in.seq - lag + 1 : 0;
+  const uint64_t val_limit = in.seq >= vlag ? in.seq - vlag + 1 : 0;
+  uint64_t oldest = UINT64_MAX;
+  for (auto& pr : preds)
+    if (pr.cbp) {
+      cbp_execute_upto(pr, br_limit, val_limit, false);
+      oldest = std::min({oldest, pr.cbp_next_br, pr.cbp_next_val});
+    }
+  if (oldest > cbp_base + 4096 && oldest - cbp_base > cbp_events.size() / 2) {
+    cbp_events.erase(cbp_events.begin(), cbp_events.begin() + (oldest - cbp_base));
+    cbp_base = oldest;
+  }
+  cbp_events.push_back({in, 0});
+  // Unconditional branches are reported at once; conditional ones after
+  // their prediction (on_branch).
+  const bool uncond = in.cls == CBP_UNCOND_DIRECT || in.cls == CBP_UNCOND_INDIRECT ||
+                      in.cls == CBP_CALL_DIRECT || in.cls == CBP_CALL_INDIRECT || in.cls == CBP_RETURN;
+  for (auto& pr : preds)
+    if (pr.cbp) {
+      pr.cbp->cbp_decode(in);
+      if (uncond)
+        pr.cbp->cbp_spec_update(in, true);
+    }
 }
 
 void bp_model_t::update_history(bool taken)
@@ -256,13 +364,23 @@ void bp_model_t::on_branch(uint64_t pc, bool taken, const uint64_t* xregs)
   // Commits that landed before this packet (or branch) was predicted.
   const uint64_t i = roi_pos - 1;  // this branch's counted position
   auto predict = [&](pred_t& pr, uint64_t ip, unsigned char* pred) {
+    if (pr.cbp)
+      return;  // predicted per branch below
     if (pr.rd)
       pr.rd->predict_branch_rd(ip, h, &pr.snap, pred);
     else
       pr.bp->predict_branch(ip, h, pred);
   };
   if (!track_packets || !packet_predicted) {
-    drain_updates(opts.update_lag);
+    if (!opts.update_lag_insns)
+      drain_updates(opts.update_lag);
+    else {
+      // The packet is predicted when it is fetched: branches committed by
+      // then are those at least update_lag instructions older than its start.
+      const uint64_t at = track_packets ? packet_pos : i;
+      if (at >= opts.update_lag)
+        drain_updates_before(at - opts.update_lag);
+    }
     if (has_digests)
       take_snapshots(i, xregs);
     if (opts.slot_predicts) {
@@ -280,13 +398,22 @@ void bp_model_t::on_branch(uint64_t pc, bool taken, const uint64_t* xregs)
   uint32_t miss_mask = 0;
   for (size_t p = 0; p < preds.size(); p++) {
     unsigned char pred = 0;
-    if (opts.slot_predicts)
+    pred_t& pr = preds[p];
+    if (pr.cbp) {
+      // Its decode and earlier executes were delivered by on_insn_cbp().
+      pred = pr.cbp->cbp_predict(i, pc);
+      cbp_event_t& ev = cbp_events.back();
+      if (pred)
+        ev.pred_taken |= 1u << p;
+      pr.cbp->cbp_spec_update(ev.in, pred != 0);
+    } else if (opts.slot_predicts)
       pred = slot_preds[p * slots + (pc % opts.fetch_bytes) / 2];
     else
-      predict(preds[p], pc, &pred);
+      predict(pr, pc, &pred);
     if ((pred != 0) != taken) {
       miss_mask |= 1u << p;
-      preds[p].last_mispredict = i;
+      pr.last_mispredict = i;
+      pr.cbp_resolved = i + 1;
     }
   }
 
@@ -312,7 +439,7 @@ void bp_model_t::on_branch(uint64_t pc, bool taken, const uint64_t* xregs)
     site.lhist = (site.lhist << 1) | taken;
   }
 
-  pending.push_back({pc, h, (unsigned char)taken});
+  pending.push_back({pc, h, i, (unsigned char)taken});
   for (auto& pr : preds)
     if (pr.rd)
       pending_snaps.push_back(pr.snap);
@@ -359,9 +486,10 @@ void bp_model_t::print_config() const
       w += (i ? "," : "") + std::to_string(opts.windows[i].start) + "+" +
            std::to_string(opts.windows[i].warm) + "+" + std::to_string(opts.windows[i].measure);
   }
-  fprintf(stderr, "bpred-config history=%s fetch_bytes=%u update_lag=%u slot_predicts=%d roi=%d"
+  fprintf(stderr, "bpred-config history=%s history_bits=%u fetch_bytes=%u update_lag=%u%s slot_predicts=%d roi=%d"
           " predictors=%zu windows=%s digest_delay=%u digest_stale=%u\n",
-          opts.packet_history ? "packet" : "branch", opts.fetch_bytes, opts.update_lag,
+          opts.packet_history ? "packet" : "branch", opts.history_bits, opts.fetch_bytes,
+          opts.update_lag, opts.update_lag_insns ? "i" : "",
           opts.slot_predicts, opts.roi_only, preds.size(), w.c_str(), opts.digest_delay,
           opts.digest_stale);
 }

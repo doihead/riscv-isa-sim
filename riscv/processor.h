@@ -352,7 +352,7 @@ public:
   void set_privilege(reg_t, bool);
   const char* get_privilege_string() const;
   void update_histogram(reg_t pc);
-  void update_branch_predictor(reg_t pc, insn_t insn);
+  void update_branch_predictor(reg_t pc, insn_t insn, reg_t npc);
   const disassembler_t* get_disassembler() { return disassembler; }
 
   FILE *get_log_file() { return log_file; }

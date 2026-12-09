@@ -37,6 +37,23 @@ bool branch_predictor_has_digests(const char* name)
   return digest_predictors().count(name) != 0;
 }
 
+static std::set<std::string>& cbp_predictors()
+{
+  static std::set<std::string> v;
+  return v;
+}
+
+void register_branch_predictor_cbp(const char* name, branch_predictor_factory_t f)
+{
+  branch_predictors()[name] = f;
+  cbp_predictors().insert(name);
+}
+
+bool branch_predictor_is_cbp(const char* name)
+{
+  return cbp_predictors().count(name) != 0;
+}
+
 branch_predictor_factory_t find_branch_predictor(const char* name,
                                                  const char* search_dir)
 {

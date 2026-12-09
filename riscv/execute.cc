@@ -156,7 +156,7 @@ inline void processor_t::update_histogram(reg_t pc)
     pc_histogram[pc]++;
 }
 
-inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn)
+inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn, reg_t npc)
 {
   if (!bpred.active())
     return;
@@ -212,6 +212,57 @@ inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn)
   } else if (insn.length() == 2) {
     if (CF_IS(C_BEQZ))      branch(insn.rvc_b_imm(), xreg(insn.rvc_rs1s()) == 0);
     else if (CF_IS(C_BNEZ)) branch(insn.rvc_b_imm(), xreg(insn.rvc_rs1s()) != 0);
+  }
+
+  // CBP2025-style predictors see every instruction: its class, destination
+  // register and value, and for branches the outcome and next pc.
+  if (bpred.has_cbp_predictors()) {
+    cbp_insn_t in = {};
+    in.seq = bpred.position() - 1;
+    in.pc = pc;
+    // npc is the real next pc, except for the odd PC_SERIALIZE_* markers.
+    in.next_pc = (npc & 1) ? pc + insn.length() : npc;
+    in.dst_reg = -1;
+    for (auto& w : state.log_reg_write) {
+      const unsigned r = w.first >> 4, type = w.first & 0xf;
+      if (type == 0 && r > 0 && r < 32) { in.dst_reg = r; in.dst_value = w.second.v[0]; break; }
+      if (type == 1 && r < 32) { in.dst_reg = 32 + r; in.dst_value = w.second.v[0]; break; }
+    }
+    const auto link = [](uint64_t r) { return r == 1 || r == 5; };
+    // A jalr: return if it reads a link register (and does not write a
+    // different one), call if it writes one (RISC-V's RAS hints).
+    const auto jalr_class = [&](uint64_t rd, uint64_t rs1) -> uint8_t {
+      if (link(rs1) && (!link(rd) || rd == rs1)) return CBP_RETURN;
+      return link(rd) ? CBP_CALL_INDIRECT : CBP_UNCOND_INDIRECT;
+    };
+    const unsigned opc = bits & 0x7f;
+    if (is_branch) {
+      in.cls = CBP_COND_BRANCH;
+      in.taken = was_taken;
+    } else if (insn.length() == 4 && CF_IS(JAL)) {
+      in.cls = link(insn.rd()) ? CBP_CALL_DIRECT : CBP_UNCOND_DIRECT;
+    } else if (insn.length() == 4 && CF_IS(JALR)) {
+      in.cls = jalr_class(insn.rd(), insn.rs1());
+    } else if (insn.length() == 2 && CF_IS(C_J)) {
+      in.cls = CBP_UNCOND_DIRECT;
+    } else if (insn.length() == 2 && xlen == 32 && CF_IS(C_JAL)) {
+      in.cls = CBP_CALL_DIRECT;
+    } else if (insn.length() == 2 && CF_IS(C_JR) && insn.rvc_rs1() != 0) {
+      in.cls = jalr_class(0, insn.rvc_rs1());
+    } else if (insn.length() == 2 && CF_IS(C_JALR) && insn.rvc_rs1() != 0) {
+      in.cls = jalr_class(1, insn.rvc_rs1());
+    } else if (insn.length() == 4 && (opc == 0x03 || opc == 0x07)) {
+      in.cls = CBP_LOAD;
+    } else if (insn.length() == 4 && (opc == 0x23 || opc == 0x27)) {
+      in.cls = CBP_STORE;
+    } else if (insn.length() == 4 && (opc == 0x53 || (opc >= 0x43 && opc <= 0x4f))) {
+      in.cls = CBP_FP;
+    } else {
+      in.cls = CBP_ALU;
+    }
+    if (in.cls != CBP_ALU && in.cls != CBP_LOAD && in.cls != CBP_STORE && in.cls != CBP_FP)
+      in.taken = is_branch ? was_taken : true;
+    bpred.on_insn_cbp(in);
   }
   #undef CF_IS
 
@@ -273,7 +324,7 @@ static inline reg_t execute_insn_logged(processor_t* p, reg_t pc, insn_fetch_t f
     throw;
   }
   p->update_histogram(pc);
-  p->update_branch_predictor(pc, fetch.insn);
+  p->update_branch_predictor(pc, fetch.insn, npc);
 
   return npc;
 }

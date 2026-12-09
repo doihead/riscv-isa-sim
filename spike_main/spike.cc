@@ -83,8 +83,6 @@ static void help(int exit_code = 1)
   fprintf(stderr, "  --branch-predictor-slot-predicts\n");
   fprintf(stderr, "                        Predict every halfword slot of a packet once, as BOOM's\n");
   fprintf(stderr, "                          frontend does; a branch uses its slot's prediction\n");
-  fprintf(stderr, "  --branch-predictor-update-lag=<n>\n");
-  fprintf(stderr, "                        Apply updates <n> branches late [default 0]\n");
   fprintf(stderr, "  --branch-predictor-boom Same as --branch-predictor-history=packet\n");
   fprintf(stderr, "                          --branch-predictor-slot-predicts\n");
   fprintf(stderr, "                          --branch-predictor-update-lag=2\n");
@@ -94,6 +92,12 @@ static void help(int exit_code = 1)
   fprintf(stderr, "                          for <measure> instructions, counted in the ROI (k/M/G\n");
   fprintf(stderr, "                          suffixes allowed). 'count' never calls a predictor and\n");
   fprintf(stderr, "                          only reports the ROI's instruction and branch counts\n");
+  fprintf(stderr, "  --branch-predictor-update-lag=<n>[i]\n");
+  fprintf(stderr, "                        Apply updates <n> branches late, or with an 'i' suffix,\n");
+  fprintf(stderr, "                          once the predicting packet starts <n> counted\n");
+  fprintf(stderr, "                          instructions after the branch [default 0]\n");
+  fprintf(stderr, "  --branch-predictor-history-bits=<n>\n");
+  fprintf(stderr, "                        Global history width given to predictors, 1-64 [32]\n");
   fprintf(stderr, "  --branch-predictor-digest-delay=<n>\n");
   fprintf(stderr, "                        Register digests: a register's digest is visible to a\n");
   fprintf(stderr, "                          prediction once its producer is <n> counted\n");
@@ -547,8 +551,23 @@ int main(int argc, char** argv)
   });
   parser.option(0, "branch-predictor-slot-predicts", 0,
                 [&](const char UNUSED *s){bp_opts.slot_predicts = true;});
-  parser.option(0, "branch-predictor-update-lag", 1,
-                [&](const char* s){bp_opts.update_lag = strtoul(s, 0, 0);});
+  parser.option(0, "branch-predictor-update-lag", 1, [&](const char* s){
+    char* end;
+    bp_opts.update_lag = strtoul(s, &end, 0);
+    bp_opts.update_lag_insns = *end == 'i';
+    if (*end && strcmp(end, "i")) {
+      fprintf(stderr, "--branch-predictor-update-lag must be <n> (branches) or <n>i (instructions)\n");
+      exit(-1);
+    }
+  });
+  parser.option(0, "branch-predictor-history-bits", 1, [&](const char* s){
+    unsigned long n = strtoul(s, 0, 0);
+    if (n < 1 || n > 64) {
+      fprintf(stderr, "--branch-predictor-history-bits must be 1 to 64\n");
+      exit(-1);
+    }
+    bp_opts.history_bits = n;
+  });
   parser.option(0, "branch-predictor-boom", 0, [&](const char UNUSED *s){
     bp_opts.packet_history = true;
     bp_opts.slot_predicts = true;
