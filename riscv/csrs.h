@@ -376,6 +376,12 @@ class mip_csr_t: public mip_or_mie_csr_t {
  public:
   mip_csr_t(processor_t* const proc, const reg_t addr);
   virtual reg_t read() const noexcept override final;
+  // Base value for a CSRRS/CSRRC read-modify-write: like read(), but SEIP is
+  // only the software-writable bit, not the external (PLIC) signal.  Otherwise
+  // e.g. "csrc mip, STIP" while the PLIC asserts SEIP would latch SEIP in
+  // mvip forever (privileged spec: only the software-writable SEIP bit
+  // participates in the read-modify-write sequence).
+  reg_t rmw_read() const noexcept;
 
   void write_with_mask(const reg_t mask, const reg_t val) noexcept override;
 

@@ -809,6 +809,11 @@ reg_t mip_csr_t::read() const noexcept {
   return val | state->hvip->basic_csr_t::read() | ((state->mvien->read() & MIP_SEIP) ? 0 : (state->mvip->basic_csr_t::read() & MIP_SEIP));
 }
 
+reg_t mip_csr_t::rmw_read() const noexcept {
+  const reg_t sw_seip = (state->mvien->read() & MIP_SEIP) ? 0 : (state->mvip->basic_csr_t::read() & MIP_SEIP);
+  return (read() & ~MIP_SEIP) | sw_seip;
+}
+
 void mip_csr_t::backdoor_write_with_mask(const reg_t mask, const reg_t val) noexcept {
   this->val = (this->val & ~mask) | (val & mask);
 }
