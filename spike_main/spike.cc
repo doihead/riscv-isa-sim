@@ -109,6 +109,14 @@ static void help(int exit_code = 1)
   fprintf(stderr, "  --branch-predictor-digest-stale=<n>\n");
   fprintf(stderr, "                        ... and at most <n> instructions old, 0 = no limit\n");
   fprintf(stderr, "                          [default 256]\n");
+  fprintf(stderr, "  --branch-predictor-cbp-delays=<stage>=<n>[,...]\n");
+  fprintf(stderr, "                        CBP2025-style predictors: counted instructions after\n");
+  fprintf(stderr, "                          fetch at which each stage is reached; stages decode,\n");
+  fprintf(stderr, "                          agen, alu, branch, load, fp, commit\n");
+  fprintf(stderr, "                          [24,32,32,32,40,40,80, MegaBoom estimates]\n");
+  fprintf(stderr, "  --branch-predictor-cbp-oracle-spec\n");
+  fprintf(stderr, "                        CBP2025-style predictors: spec_update gets the real\n");
+  fprintf(stderr, "                          outcome (as in CBP2025), no squashes\n");
   fprintf(stderr, "  --branch-predictor-exit-after-windows\n");
   fprintf(stderr, "                        Stop the simulation when the last window ends\n");
   fprintf(stderr, "  --checkpoint=<dir>@<pos>[,<pos>...]\n");
@@ -631,6 +639,34 @@ int main(int argc, char** argv)
                 [&](const char* s){bp_opts.digest_delay = strtoul(s, 0, 0);});
   parser.option(0, "branch-predictor-digest-stale", 1,
                 [&](const char* s){bp_opts.digest_stale = strtoul(s, 0, 0);});
+  parser.option(0, "branch-predictor-cbp-delays", 1, [&](const char* s){
+    std::string all(s);
+    size_t pos = 0;
+    while (pos < all.size()) {
+      size_t comma = all.find(',', pos);
+      std::string item = all.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+      size_t eq = item.find('=');
+      unsigned* f = nullptr;
+      std::string k = eq == std::string::npos ? item : item.substr(0, eq);
+      bp_cbp_delays_t& d = bp_opts.cbp;
+      if (k == "decode") f = &d.decode;
+      else if (k == "agen") f = &d.agen;
+      else if (k == "alu") f = &d.alu;
+      else if (k == "branch") f = &d.branch;
+      else if (k == "load") f = &d.load;
+      else if (k == "fp") f = &d.fp;
+      else if (k == "commit") f = &d.commit;
+      if (!f || eq == std::string::npos) {
+        fprintf(stderr, "--branch-predictor-cbp-delays: expected <stage>=<n>, stages decode, agen, alu, branch, load, fp, commit\n");
+        exit(-1);
+      }
+      *f = strtoul(item.c_str() + eq + 1, 0, 0);
+      if (comma == std::string::npos) break;
+      pos = comma + 1;
+    }
+  });
+  parser.option(0, "branch-predictor-cbp-oracle-spec", 0,
+                [&](const char UNUSED *s){bp_opts.cbp_oracle_spec = true;});
   parser.option(0, "branch-predictor-exit-after-windows", 0,
                 [&](const char UNUSED *s){bp_opts.exit_after_windows = true;});
   parser.option(0, "checkpoint", 1, [&](const char* s){

@@ -156,6 +156,97 @@ inline void processor_t::update_histogram(reg_t pc)
     pc_histogram[pc]++;
 }
 
+
+// CBP2025-style predictors: the registers an instruction reads (x: 0-31,
+// f: 32-63; x0 left out) and, for loads, stores and AMOs, the base register,
+// offset and access size.  RV64GC only.
+struct cbp_regs_t {
+  int8_t src[3] = {-1, -1, -1};
+  int base = -1;          // memory access: base x register
+  int64_t off = 0;
+  uint8_t size = 0;
+  bool load = false, store = false;
+};
+
+static cbp_regs_t cbp_decode_regs(insn_t insn)
+{
+  cbp_regs_t d;
+  int n = 0;
+  auto x = [&](uint64_t r) { if (r != 0 && n < 3) d.src[n++] = (int8_t)r; };
+  auto f = [&](uint64_t r) { if (n < 3) d.src[n++] = (int8_t)(32 + r); };
+  auto mem = [&](uint64_t base, int64_t off, unsigned size, bool load) {
+    d.base = (int)base; d.off = off; d.size = size; d.load = load; d.store = !load;
+  };
+  const uint64_t bits = insn.bits();
+  if (insn.length() == 4) {
+    const unsigned opc = bits & 0x7f, f3 = (bits >> 12) & 7, f7 = (bits >> 25) & 0x7f;
+    switch (opc) {
+      case 0x03: x(insn.rs1()); mem(insn.rs1(), insn.i_imm(), 1u << (f3 & 3), true); break;
+      case 0x07: x(insn.rs1()); mem(insn.rs1(), insn.i_imm(), f3 == 4 ? 16 : 1u << (f3 & 3), true); break;
+      case 0x23: x(insn.rs1()); x(insn.rs2()); mem(insn.rs1(), insn.s_imm(), 1u << (f3 & 3), false); break;
+      case 0x27: x(insn.rs1()); f(insn.rs2()); mem(insn.rs1(), insn.s_imm(), f3 == 4 ? 16 : 1u << (f3 & 3), false); break;
+      case 0x2f: x(insn.rs1()); x(insn.rs2()); mem(insn.rs1(), 0, 1u << (f3 & 3), true); break;
+      case 0x13: case 0x1b: case 0x67: x(insn.rs1()); break;
+      case 0x33: case 0x3b: case 0x63: x(insn.rs1()); x(insn.rs2()); break;
+      case 0x43: case 0x47: case 0x4b: case 0x4f: f(insn.rs1()); f(insn.rs2()); f(insn.rs3()); break;
+      case 0x53: {
+        const unsigned g = f7 >> 2;  // operation, without the format bits
+        if (g == 0x1a || g == 0x1e)  // fcvt.*.w/l, fmv.*.x: integer source
+          x(insn.rs1());
+        else {
+          f(insn.rs1());
+          if (g <= 5 || g == 0x14)  // add, sub, mul, div, sgnj, min/max, compare
+            f(insn.rs2());
+        }
+        break;
+      }
+      case 0x73: if (f3 >= 1 && f3 <= 3) x(insn.rs1()); break;
+      default: break;  // lui, auipc, jal, fence: no register sources
+    }
+    return d;
+  }
+  const unsigned q = bits & 3, f3 = (bits >> 13) & 7;
+  if (q == 0) {
+    switch (f3) {
+      case 0: x(2); break;  // c.addi4spn
+      case 1: x(insn.rvc_rs1s()); mem(insn.rvc_rs1s(), insn.rvc_ld_imm(), 8, true); break;   // c.fld
+      case 2: x(insn.rvc_rs1s()); mem(insn.rvc_rs1s(), insn.rvc_lw_imm(), 4, true); break;   // c.lw
+      case 3: x(insn.rvc_rs1s()); mem(insn.rvc_rs1s(), insn.rvc_ld_imm(), 8, true); break;   // c.ld
+      case 5: x(insn.rvc_rs1s()); f(insn.rvc_rs2s()); mem(insn.rvc_rs1s(), insn.rvc_ld_imm(), 8, false); break;  // c.fsd
+      case 6: x(insn.rvc_rs1s()); x(insn.rvc_rs2s()); mem(insn.rvc_rs1s(), insn.rvc_lw_imm(), 4, false); break;  // c.sw
+      case 7: x(insn.rvc_rs1s()); x(insn.rvc_rs2s()); mem(insn.rvc_rs1s(), insn.rvc_ld_imm(), 8, false); break;  // c.sd
+    }
+  } else if (q == 1) {
+    switch (f3) {
+      case 0: case 1: x(insn.rvc_rs1()); break;          // c.addi, c.addiw
+      case 3: if (insn.rvc_rs1() == 2) x(2); break;      // c.addi16sp (c.lui: none)
+      case 4:
+        x(insn.rvc_rs1s());
+        if (((bits >> 10) & 3) == 3) x(insn.rvc_rs2s());  // c.sub ... c.addw
+        break;
+      case 6: case 7: x(insn.rvc_rs1s()); break;         // c.beqz, c.bnez
+    }
+  } else if (q == 2) {
+    switch (f3) {
+      case 0: x(insn.rvc_rs1()); break;                  // c.slli
+      case 1: x(2); mem(2, insn.rvc_ldsp_imm(), 8, true); break;   // c.fldsp
+      case 2: x(2); mem(2, insn.rvc_lwsp_imm(), 4, true); break;   // c.lwsp
+      case 3: x(2); mem(2, insn.rvc_ldsp_imm(), 8, true); break;   // c.ldsp
+      case 4:
+        if (insn.rvc_rs2() == 0) x(insn.rvc_rs1());      // c.jr, c.jalr (c.ebreak: none)
+        else {
+          if ((bits >> 12) & 1) x(insn.rvc_rs1());       // c.add
+          x(insn.rvc_rs2());                             // c.mv, c.add
+        }
+        break;
+      case 5: x(2); f(insn.rvc_rs2()); mem(2, insn.rvc_sdsp_imm(), 8, false); break;   // c.fsdsp
+      case 6: x(2); x(insn.rvc_rs2()); mem(2, insn.rvc_swsp_imm(), 4, false); break;   // c.swsp
+      case 7: x(2); x(insn.rvc_rs2()); mem(2, insn.rvc_sdsp_imm(), 8, false); break;   // c.sdsp
+    }
+  }
+  return d;
+}
+
 inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn, reg_t npc)
 {
   if (!bpred.active())
@@ -196,10 +287,12 @@ inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn, reg_t np
 
   bool is_branch = false;
   bool was_taken = false;
+  int64_t branch_imm = 0;
 
-  auto branch = [&](int64_t UNUSED imm, bool taken) {
+  auto branch = [&](int64_t imm, bool taken) {
     is_branch = true;
     was_taken = taken;
+    branch_imm = imm;
   };
 
   #define CF_IS(name) ((bits & MASK_##name) == MATCH_##name)
@@ -215,12 +308,13 @@ inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn, reg_t np
     else if (CF_IS(C_BNEZ)) branch(insn.rvc_b_imm(), xreg(insn.rvc_rs1s()) != 0);
   }
 
-  // CBP2025-style predictors see every instruction: its class, destination
-  // register and value, and for branches the outcome and next pc.
+  // CBP2025-style predictors see every instruction: its class, registers,
+  // destination value, memory access, and for branches outcome and targets.
   if (bpred.has_cbp_predictors()) {
     cbp_insn_t in = {};
     in.seq = bpred.position() - 1;
     in.pc = pc;
+    in.len = insn.length();
     // npc is the real next pc, except for the odd PC_SERIALIZE_* markers.
     in.next_pc = (npc & 1) ? pc + insn.length() : npc;
     in.dst_reg = -1;
@@ -228,6 +322,16 @@ inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn, reg_t np
       const unsigned r = w.first >> 4, type = w.first & 0xf;
       if (type == 0 && r > 0 && r < 32) { in.dst_reg = r; in.dst_value = w.second.v[0]; break; }
       if (type == 1 && r < 32) { in.dst_reg = 32 + r; in.dst_value = w.second.v[0]; break; }
+    }
+    const cbp_regs_t regs = cbp_decode_regs(insn);
+    for (int k = 0; k < 3; k++)
+      in.src_reg[k] = regs.src[k];
+    if (regs.base >= 0) {
+      // The base register as it was before the instruction (a load may overwrite it).
+      in.mem_va = cbp_mem_base + regs.off;
+      if (xlen == 32)
+        in.mem_va = (uint32_t)in.mem_va;
+      in.mem_sz = regs.size;
     }
     const auto link = [](uint64_t r) { return r == 1 || r == 5; };
     // A jalr: return if it reads a link register (and does not write a
@@ -240,6 +344,7 @@ inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn, reg_t np
     if (is_branch) {
       in.cls = CBP_COND_BRANCH;
       in.taken = was_taken;
+      in.target = pc + branch_imm;
     } else if (insn.length() == 4 && CF_IS(JAL)) {
       in.cls = link(insn.rd()) ? CBP_CALL_DIRECT : CBP_UNCOND_DIRECT;
     } else if (insn.length() == 4 && CF_IS(JALR)) {
@@ -252,17 +357,19 @@ inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn, reg_t np
       in.cls = jalr_class(0, insn.rvc_rs1());
     } else if (insn.length() == 2 && CF_IS(C_JALR) && insn.rvc_rs1() != 0) {
       in.cls = jalr_class(1, insn.rvc_rs1());
-    } else if (insn.length() == 4 && (opc == 0x03 || opc == 0x07)) {
-      in.cls = CBP_LOAD;
-    } else if (insn.length() == 4 && (opc == 0x23 || opc == 0x27)) {
+    } else if (regs.load) {
+      in.cls = CBP_LOAD;   // loads, AMOs
+    } else if (regs.store) {
       in.cls = CBP_STORE;
     } else if (insn.length() == 4 && (opc == 0x53 || (opc >= 0x43 && opc <= 0x4f))) {
       in.cls = CBP_FP;
     } else {
       in.cls = CBP_ALU;
     }
-    if (in.cls != CBP_ALU && in.cls != CBP_LOAD && in.cls != CBP_STORE && in.cls != CBP_FP)
-      in.taken = is_branch ? was_taken : true;
+    if (cbp_is_branch(in.cls) && !is_branch) {
+      in.taken = true;
+      in.target = in.next_pc;
+    }
     bpred.on_insn_cbp(in);
   }
   #undef CF_IS
@@ -297,6 +404,12 @@ static inline reg_t execute_insn_logged(processor_t* p, reg_t pc, insn_fetch_t f
   } else if (p->branch_predictor_model().tracks_registers()) {
     // Register digests: log_reg_write then lists this instruction's writes.
     p->get_state()->log_reg_write.clear();
+  }
+  if (unlikely(p->branch_predictor_model().has_cbp_predictors())) {
+    // CBP predictors get load/store addresses: keep the base register's value.
+    const int base = cbp_decode_regs(fetch.insn).base;
+    if (base >= 0)
+      p->cbp_mem_base = p->get_state()->XPR[base];
   }
 
   reg_t npc;

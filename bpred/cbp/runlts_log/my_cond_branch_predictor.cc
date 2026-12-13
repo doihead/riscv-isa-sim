@@ -942,7 +942,7 @@ struct PredRelatedVariables {
 };
 
 class RUNLTS {
-    int NewlyDecay, NewlyUseful = 4;
+    int NewlyDecay = 0, NewlyUseful = 4;  // Spike: NewlyDecay was left uninitialized
 
 public:
     cbp_hist_t active_hist; // running history always updated accurately
@@ -1035,6 +1035,10 @@ public:
 
         current_hist.GHIST = 0;
         current_hist.ptghist = 0;
+        // Spike: the artifact left these uninitialized, which made results
+        // depend on leftover heap contents (run-to-run differences).
+        current_hist.fphist = 0;
+        current_hist.C_hist.fill(0);
         current_hist.phist = 0;
     } // end init_histories
 
@@ -1708,7 +1712,40 @@ public:
         auto& pred_time_history = pred_time_histories.at(pred_hist_key);
         const bool pred_taken = predict_using_given_hist(seq_no, piece, PC, pred_time_history, false /*pred_time_predict*/);
         update(PC, resolveDir, pred_taken, nextPC, pred_time_history);
-        pred_time_histories.erase(pred_hist_key);
+        // Spike: the checkpoint is kept until the branch commits (squashes).
+    }
+    // Spike extensions (see bpred/cbp_wrapper.cc).  Checkpoints: one per
+    // branch (conditional ones at prediction, others before their history
+    // update), kept until the branch commits, so a squash can rewind to any
+    // point.
+    void checkpoint(uint64_t seq_no, uint8_t piece)
+    {
+        pred_time_histories.insert_or_assign(get_unique_inst_id(seq_no, piece), active_hist);
+    }
+    void commit(uint64_t seq_no, uint8_t piece)
+    {
+        pred_time_histories.erase(get_unique_inst_id(seq_no, piece));
+    }
+    // flush = false: the branch was mispredicted; back to its checkpoint, then
+    // its real outcome; younger checkpoints are dropped.  flush = true: this
+    // instruction and everything younger are thrown away: back to the state
+    // before the oldest branch among them (if none, nothing changed since).
+    void squash(uint64_t seq_no, uint8_t piece, UINT64 PC, int brtype, bool taken, UINT64 nextPC, bool flush)
+    {
+        const auto id = get_unique_inst_id(seq_no, piece);
+        if (flush) {
+            auto oldest = pred_time_histories.end();
+            for (auto it = pred_time_histories.begin(); it != pred_time_histories.end(); ++it)
+                if (it->first >= id && (oldest == pred_time_histories.end() || it->first < oldest->first))
+                    oldest = it;
+            if (oldest != pred_time_histories.end())
+                active_hist = oldest->second;
+        } else {
+            active_hist = pred_time_histories.at(id);
+            HistoryUpdate(PC, brtype, taken, taken, nextPC);
+        }
+        for (auto it = pred_time_histories.begin(); it != pred_time_histories.end();)
+            it = (flush ? it->first >= id : it->first > id) ? pred_time_histories.erase(it) : std::next(it);
     }
     void decode_notify(uint64_t seq_no, uint8_t piece, uint64_t dst_reg)
     {
@@ -1769,6 +1806,9 @@ void ISCA2026_RUNLTS::update(uint64_t seq_no, uint8_t piece, uint64_t PC, bool r
 void ISCA2026_RUNLTS::history_update(uint64_t seq_no, uint8_t piece, uint64_t PC, int brtype, bool pred_dir, bool resolve_dir, uint64_t nextPC) { p_impl->history_update(seq_no, piece, PC, brtype, pred_dir, resolve_dir, nextPC); }
 void ISCA2026_RUNLTS::TrackOtherInst(uint64_t PC, int brtype, bool pred_dir, bool resolve_dir, uint64_t nextPC) { p_impl->TrackOtherInst(PC, brtype, resolve_dir, pred_dir, nextPC); }
 void ISCA2026_RUNLTS::terminate() { p_impl->terminate(); }
+void ISCA2026_RUNLTS::squash(uint64_t seq_no, uint8_t piece, uint64_t PC, int brtype, bool taken, uint64_t nextPC, bool flush) { p_impl->squash(seq_no, piece, PC, brtype, taken, nextPC, flush); }
+void ISCA2026_RUNLTS::checkpoint(uint64_t seq_no, uint8_t piece) { p_impl->checkpoint(seq_no, piece); }
+void ISCA2026_RUNLTS::commit(uint64_t seq_no, uint8_t piece) { p_impl->commit(seq_no, piece); }
 void ISCA2026_RUNLTS::decode_notify(uint64_t seq_no, uint8_t piece, uint64_t dst_reg) { p_impl->decode_notify(seq_no, piece, dst_reg); }
 void ISCA2026_RUNLTS::execute_notify(uint64_t seq_no, uint8_t piece, uint64_t dst_reg, uint64_t value) { p_impl->execute_notify(seq_no, piece, dst_reg, value); }
 

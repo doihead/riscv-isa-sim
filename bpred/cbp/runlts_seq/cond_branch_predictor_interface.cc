@@ -61,38 +61,45 @@ bool get_cond_dir_prediction(uint64_t seq_no, uint8_t piece, uint64_t pc, const 
 // after a prediction is made.
 // input values are unique identifying ids(seq_no, piece), PC of the instruction, instruction class, predicted/resolve direction and the next_pc 
 //
+static int br_type_of(InstClass inst_class)
+{
+    switch (inst_class) {
+    case InstClass::condBranchInstClass:
+        return 1; // cond(1)
+    case InstClass::uncondDirectBranchInstClass:
+        return 0;
+    case InstClass::uncondIndirectBranchInstClass:
+        return 2; // indirect(2)
+    case InstClass::callDirectInstClass:
+        return 4; // call(4)
+    case InstClass::callIndirectInstClass:
+        return 6; // call(4) + indirect(2)
+    case InstClass::ReturnInstClass:
+        return 10; // ret(8) + indirect(2)
+    default:
+        assert(false);
+        return 0;
+    }
+}
+
 void spec_update(uint64_t seq_no, uint8_t piece, uint64_t pc, InstClass inst_class, const bool resolve_dir, const bool pred_dir, const uint64_t next_pc)
 {
     assert(is_br(inst_class));
-    int br_type = 0;
-    switch (inst_class) {
-    case InstClass::condBranchInstClass:
-        br_type = 1; // cond(1)
-        break;
-    case InstClass::uncondDirectBranchInstClass:
-        br_type = 0;
-        break;
-    case InstClass::uncondIndirectBranchInstClass:
-        br_type = 2; // indirect(2)
-        break;
-    case InstClass::callDirectInstClass:
-        br_type = 4; // call(4)
-        break;
-    case InstClass::callIndirectInstClass:
-        br_type = 6; // call(4) + indirect(2)
-        break;
-    case InstClass::ReturnInstClass:
-        br_type = 10; // ret(8) + indirect(2)
-        break;
-    default:
-        assert(false);
-    }
-
+    const int br_type = br_type_of(inst_class);
     if (inst_class == InstClass::condBranchInstClass) {
         isca2026_RUNLTS.history_update(seq_no, piece, pc, br_type, pred_dir, resolve_dir, next_pc);
     } else {
+        isca2026_RUNLTS.checkpoint(seq_no, piece);  // Spike: so a squash can rewind here
         isca2026_RUNLTS.TrackOtherInst(pc, br_type, pred_dir, resolve_dir, next_pc);
     }
+}
+
+// Spike extension: a mispredicted branch resolves with resolve_dir / next_pc
+// (spec_update had the predicted ones), or (flush) this instruction and
+// everything younger are thrown away; see bpred/cbp_wrapper.cc.
+void notify_squash(uint64_t seq_no, uint8_t piece, uint64_t pc, InstClass inst_class, const bool resolve_dir, const uint64_t next_pc, const bool flush)
+{
+    isca2026_RUNLTS.squash(seq_no, piece, pc, flush ? 0 : br_type_of(inst_class), resolve_dir, next_pc, flush);
 }
 
 //
@@ -156,6 +163,7 @@ void notify_instr_execute_resolve(uint64_t seq_no, uint8_t piece, uint64_t pc, c
 // For the sample predictor implementation, we do not leverage commit information
 void notify_instr_commit(uint64_t seq_no, uint8_t piece, uint64_t pc, const bool pred_dir, const ExecuteInfo& _exec_info, const uint64_t commit_cycle)
 {
+    isca2026_RUNLTS.commit(seq_no, piece);  // Spike: free the branch's checkpoint
 }
 
 //

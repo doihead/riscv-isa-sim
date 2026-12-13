@@ -6,6 +6,9 @@
 #include <cinttypes>
 #include <cstdio>
 
+// CBP stages after fetch, in the order they are delivered when due together.
+enum { CBP_S_DECODE, CBP_S_AGEN, CBP_S_EX_BR, CBP_S_EX_ALU, CBP_S_EX_LOAD, CBP_S_EX_FP, CBP_S_COMMIT, CBP_STAGES };
+
 static double now_seconds()
 {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -37,6 +40,24 @@ void bp_model_t::configure(const bp_options_t& o, const std::vector<branch_predi
     has_cbp |= p.cbp != nullptr;
   cbp_events.clear();
   cbp_base = 0;
+  {
+    // Every stage at least 1 after fetch; decode first, address generation
+    // before the executes, commit after them.
+    const bp_cbp_delays_t& d = opts.cbp;
+    auto at_least = [](unsigned v, unsigned lo) { return std::max(v, lo); };
+    unsigned dec = at_least(d.decode, 1);
+    unsigned br = at_least(d.branch, dec), alu = at_least(d.alu, dec);
+    unsigned ld = at_least(d.load, dec), fp = at_least(d.fp, dec);
+    unsigned ag = std::min({at_least(d.agen, dec), alu, ld});
+    unsigned cm = std::max({d.commit, br, alu, ld, fp});
+    cbp_delay[CBP_S_DECODE] = dec;
+    cbp_delay[CBP_S_AGEN] = ag;
+    cbp_delay[CBP_S_EX_BR] = br;
+    cbp_delay[CBP_S_EX_ALU] = alu;
+    cbp_delay[CBP_S_EX_LOAD] = ld;
+    cbp_delay[CBP_S_EX_FP] = fp;
+    cbp_delay[CBP_S_COMMIT] = cm;
+  }
   for (auto& x : prod)
     x = NEVER;
   track_packets = opts.packet_history || opts.slot_predicts;
@@ -298,54 +319,148 @@ void bp_model_t::drain_updates_before(uint64_t pos)
   drain_updates(pending.size() - n);
 }
 
-// Deliver predictor pr's executes that are due, oldest first: branches at
-// positions < br_limit, other instructions at positions < val_limit, and
-// everything its last misprediction resolved (or everything, if all is set).
-static bool cbp_is_branch(uint8_t cls)
-{
-  return cls == CBP_COND_BRANCH || cls == CBP_UNCOND_DIRECT || cls == CBP_UNCOND_INDIRECT ||
-         cls == CBP_CALL_DIRECT || cls == CBP_CALL_INDIRECT || cls == CBP_RETURN;
-}
 
-void bp_model_t::cbp_execute_upto(pred_t& pr, uint64_t br_limit, uint64_t val_limit, bool all)
+static bool cbp_in_stage(int s, uint8_t cls)
 {
-  const uint64_t end = cbp_base + cbp_events.size();
-  const size_t p = &pr - preds.data();
-  auto skip = [&](uint64_t& c, bool want_branch) {
-    while (c < end && cbp_is_branch(cbp_events[c - cbp_base].in.cls) != want_branch)
-      c++;
-  };
-  auto due = [&](uint64_t c, uint64_t limit) {
-    if (c >= end)
-      return false;
-    const uint64_t seq = cbp_events[c - cbp_base].in.seq;
-    return all || seq < limit || seq < pr.cbp_resolved;
-  };
-  for (;;) {
-    skip(pr.cbp_next_br, true);
-    skip(pr.cbp_next_val, false);
-    const bool b = due(pr.cbp_next_br, br_limit), v = due(pr.cbp_next_val, val_limit);
-    if (!b && !v)
-      break;
-    uint64_t& c = (b && (!v || pr.cbp_next_br < pr.cbp_next_val)) ? pr.cbp_next_br : pr.cbp_next_val;
-    const cbp_event_t& ev = cbp_events[c - cbp_base];
-    pr.cbp->cbp_execute(ev.in, (ev.pred_taken >> p) & 1);
-    c++;
+  switch (s) {
+    case CBP_S_AGEN: return cls == CBP_LOAD || cls == CBP_STORE;
+    case CBP_S_EX_BR: return cbp_is_branch(cls);
+    case CBP_S_EX_LOAD: return cls == CBP_LOAD;
+    case CBP_S_EX_FP: return cls == CBP_FP || cls == CBP_SLOW_ALU;
+    case CBP_S_EX_ALU: return cls == CBP_ALU || cls == CBP_STORE || cls == CBP_UNDEF;
+    default: return true;  // decode, commit
   }
 }
 
-// End of a window: everything in flight executes.
+// What a stage may know of an instruction (see branch_predictor.h).
+static cbp_insn_t cbp_view_fetch(const cbp_insn_t& in)
+{
+  cbp_insn_t v = {};
+  v.seq = in.seq;
+  v.pc = in.pc;
+  v.len = in.len;
+  v.cls = CBP_UNDEF;
+  v.dst_reg = v.src_reg[0] = v.src_reg[1] = v.src_reg[2] = -1;
+  return v;
+}
+
+static cbp_insn_t cbp_view_decode(const cbp_insn_t& in)
+{
+  cbp_insn_t v = in;
+  v.taken = false;
+  v.next_pc = 0;
+  v.dst_value = 0;
+  v.mem_va = 0;
+  v.mem_sz = 0;
+  if (in.cls == CBP_UNCOND_INDIRECT || in.cls == CBP_CALL_INDIRECT || in.cls == CBP_RETURN)
+    v.target = 0;  // known only once it executes
+  return v;
+}
+
+// spec_update: the predicted outcome (unconditional branches: taken, real
+// target), or with oracle the real one, as in CBP2025.
+static cbp_insn_t cbp_view_spec(const cbp_insn_t& in, bool pred, bool oracle = false)
+{
+  cbp_insn_t v = cbp_view_decode(in);
+  if (in.cls == CBP_COND_BRANCH && oracle) {
+    v.taken = in.taken;
+    v.next_pc = in.next_pc;
+  } else if (in.cls == CBP_COND_BRANCH) {
+    v.taken = pred;
+    v.next_pc = pred ? in.target : in.pc + in.len;
+  } else {
+    v.taken = true;
+    v.next_pc = in.next_pc;
+    v.target = in.target;
+  }
+  return v;
+}
+
+void bp_model_t::cbp_deliver(pred_t& pr, uint64_t now, bool all)
+{
+  const uint64_t end = cbp_base + cbp_events.size();
+  const size_t p = &pr - preds.data();
+  // An event's order key: stages up to execute of instructions before a
+  // misprediction (forced) are due at once, in program order; others when
+  // their delay has passed, oldest due first.
+  struct key_t { uint64_t due, seq; int stage; };
+  for (;;) {
+    int best = -1;
+    key_t bk = {};
+    for (int s = 0; s < CBP_STAGES; s++) {
+      uint64_t& c = pr.cbp_cur[s];
+      while (c < end && !cbp_in_stage(s, cbp_events[c - cbp_base].in.cls))
+        c++;
+      if (c >= end)
+        continue;
+      const uint64_t seq = cbp_events[c - cbp_base].in.seq;
+      const bool forced = s != CBP_S_COMMIT && seq < pr.cbp_forced;
+      const uint64_t due = forced ? 0 : seq + cbp_delay[s];
+      if (!all && !forced && due > now)
+        continue;
+      key_t k = {all ? 0 : due, seq, s};
+      if (forced || all) {
+        k.due = 0;  // program order: (seq, stage)
+      }
+      bool better;
+      if (best < 0)
+        better = true;
+      else if (k.due != bk.due)
+        better = k.due < bk.due;
+      else if (k.due == 0)
+        better = k.seq != bk.seq ? k.seq < bk.seq : k.stage < bk.stage;
+      else
+        better = k.stage != bk.stage ? k.stage < bk.stage : k.seq < bk.seq;
+      if (better) {
+        best = s;
+        bk = k;
+      }
+    }
+    if (best < 0)
+      break;
+    const cbp_event_t& ev = cbp_events[pr.cbp_cur[best] - cbp_base];
+    const bool pred = (ev.pred_taken >> p) & 1;
+    switch (best) {
+      case CBP_S_DECODE:
+        pr.cbp->cbp_decode(cbp_view_decode(ev.in));
+        break;
+      case CBP_S_AGEN: {
+        cbp_insn_t v = cbp_view_decode(ev.in);
+        v.mem_va = ev.in.mem_va;
+        v.mem_sz = ev.in.mem_sz;
+        pr.cbp->cbp_agen(v);
+        break;
+      }
+      case CBP_S_COMMIT:
+        pr.cbp->cbp_commit(ev.in, pred);
+        break;
+      default:
+        if (ev.in.seq == pr.cbp_squash) {
+          pr.cbp->cbp_squash(ev.in, CBP_SQUASH_MISPREDICT);
+          pr.cbp_squash = UINT64_MAX;
+        }
+        pr.cbp->cbp_execute(ev.in, pred);
+        break;
+    }
+    pr.cbp_cur[best]++;
+  }
+}
+
+// End of a window: everything in flight executes and commits.
 void bp_model_t::cbp_flush()
 {
   if (!has_cbp)
     return;
+  const uint64_t end = cbp_base + cbp_events.size();
   for (auto& pr : preds)
     if (pr.cbp) {
-      cbp_execute_upto(pr, 0, 0, true);
-      pr.cbp_next_br = pr.cbp_next_val = cbp_base + cbp_events.size();
-      pr.cbp_resolved = 0;
+      cbp_deliver(pr, 0, true);
+      for (auto& c : pr.cbp_cur)
+        c = end;
+      pr.cbp_forced = 0;
+      pr.cbp_squash = UINT64_MAX;
     }
-  cbp_base += cbp_events.size();
+  cbp_base = end;
   cbp_events.clear();
 }
 
@@ -353,33 +468,27 @@ void bp_model_t::on_insn_cbp(const cbp_insn_t& in)
 {
   if (phase == SKIP || phase == DONE)
     return;
-  // Branch j has executed when instruction j + max(lag, 1) enters, as the
-  // branch updates of the other predictors (drain_updates_before); any other
-  // instruction j when j + max(lag, digest_delay, 1) enters.
-  const uint64_t lag = std::max<uint64_t>(1, opts.update_lag_insns ? opts.update_lag : 0);
-  const uint64_t vlag = std::max<uint64_t>(lag, opts.digest_delay);
-  const uint64_t br_limit = in.seq >= lag ? in.seq - lag + 1 : 0;
-  const uint64_t val_limit = in.seq >= vlag ? in.seq - vlag + 1 : 0;
   uint64_t oldest = UINT64_MAX;
   for (auto& pr : preds)
     if (pr.cbp) {
-      cbp_execute_upto(pr, br_limit, val_limit, false);
-      oldest = std::min({oldest, pr.cbp_next_br, pr.cbp_next_val});
+      cbp_deliver(pr, in.seq, false);
+      for (auto c : pr.cbp_cur)
+        oldest = std::min(oldest, c);
     }
-  if (oldest > cbp_base + 4096 && oldest - cbp_base > cbp_events.size() / 2) {
+  if (oldest != UINT64_MAX && oldest > cbp_base + 4096 && oldest - cbp_base > cbp_events.size() / 2) {
     cbp_events.erase(cbp_events.begin(), cbp_events.begin() + (oldest - cbp_base));
     cbp_base = oldest;
   }
   cbp_events.push_back({in, 0});
-  // Unconditional branches are reported at once; conditional ones after
-  // their prediction (on_branch).
-  const bool uncond = in.cls == CBP_UNCOND_DIRECT || in.cls == CBP_UNCOND_INDIRECT ||
-                      in.cls == CBP_CALL_DIRECT || in.cls == CBP_CALL_INDIRECT || in.cls == CBP_RETURN;
+  // Fetch; unconditional branches are reported at once, conditional ones
+  // after their prediction (on_branch).
+  const cbp_insn_t f = cbp_view_fetch(in);
+  const bool uncond = cbp_is_branch(in.cls) && in.cls != CBP_COND_BRANCH;
   for (auto& pr : preds)
     if (pr.cbp) {
-      pr.cbp->cbp_decode(in);
+      pr.cbp->cbp_fetch(f);
       if (uncond)
-        pr.cbp->cbp_spec_update(in, true);
+        pr.cbp->cbp_spec_update(cbp_view_spec(in, true), true);
     }
 }
 
@@ -453,12 +562,12 @@ void bp_model_t::on_branch(uint64_t pc, bool taken, const uint64_t* xregs)
     unsigned char pred = 0;
     pred_t& pr = preds[p];
     if (pr.cbp) {
-      // Its decode and earlier executes were delivered by on_insn_cbp().
+      // Its fetch and the stages due before it were delivered by on_insn_cbp().
       pred = pr.cbp->cbp_predict(i, pc);
       cbp_event_t& ev = cbp_events.back();
       if (pred)
         ev.pred_taken |= 1u << p;
-      pr.cbp->cbp_spec_update(ev.in, pred != 0);
+      pr.cbp->cbp_spec_update(cbp_view_spec(ev.in, pred != 0, opts.cbp_oracle_spec), pred != 0);
     } else if (opts.slot_predicts)
       pred = slot_preds[p * slots + (pc % opts.fetch_bytes) / 2];
     else
@@ -466,7 +575,14 @@ void bp_model_t::on_branch(uint64_t pc, bool taken, const uint64_t* xregs)
     if ((pred != 0) != taken) {
       miss_mask |= 1u << p;
       pr.last_mispredict = i;
-      pr.cbp_resolved = i + 1;
+      if (pr.cbp) {
+        // Fetch stops until it resolves: before the next fetch, it and
+        // everything older are decoded and executed, and it is squashed
+        // (unless spec_update already had the real outcome).
+        pr.cbp_forced = i + 1;
+        if (!opts.cbp_oracle_spec)
+          pr.cbp_squash = i;
+      }
     }
   }
 
@@ -552,6 +668,11 @@ void bp_model_t::print_config() const
             opts.bbv_path.c_str(), opts.bbv_interval, bbv_intervals, bbv_ids.size(),
             roi_pos % opts.bbv_interval);
   }
+  if (has_cbp)
+    fprintf(stderr, "bpred-config cbp_oracle_spec=%d cbp_delays decode=%u agen=%u branch=%u alu=%u load=%u fp=%u commit=%u\n",
+            opts.cbp_oracle_spec,
+            cbp_delay[CBP_S_DECODE], cbp_delay[CBP_S_AGEN], cbp_delay[CBP_S_EX_BR], cbp_delay[CBP_S_EX_ALU],
+            cbp_delay[CBP_S_EX_LOAD], cbp_delay[CBP_S_EX_FP], cbp_delay[CBP_S_COMMIT]);
 }
 
 void bp_model_t::print(const char* name, uint32_t core) const

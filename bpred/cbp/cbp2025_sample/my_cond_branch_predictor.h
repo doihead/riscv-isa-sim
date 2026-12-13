@@ -63,12 +63,38 @@ class SampleCondPredictor
             }
         }
 
+        // Spike extensions: checkpoints of conditional branches (it tracks no
+        // others), kept until commit; see CBP2016_TAGE_SC_L::squash.
+        void commit (uint64_t seq_no, uint8_t piece)
+        {
+            pred_time_histories.erase(get_unique_inst_id(seq_no, piece));
+        }
+        // flush = false: back to the mispredicted branch's checkpoint, then its
+        // real outcome; flush = true: back to the state before the oldest
+        // branch at or after this instruction; younger checkpoints dropped.
+        void squash (uint64_t seq_no, uint8_t piece, uint64_t PC, bool taken, uint64_t nextPC, bool flush)
+        {
+            const auto id = get_unique_inst_id(seq_no, piece);
+            if (flush) {
+                auto oldest = pred_time_histories.end();
+                for (auto it = pred_time_histories.begin(); it != pred_time_histories.end(); ++it)
+                    if (it->first >= id && (oldest == pred_time_histories.end() || it->first < oldest->first))
+                        oldest = it;
+                if (oldest != pred_time_histories.end())
+                    active_hist = oldest->second;
+            } else {
+                active_hist = pred_time_histories.at(id);
+                history_update(seq_no, piece, PC, taken, nextPC);
+            }
+            for (auto it = pred_time_histories.begin(); it != pred_time_histories.end();)
+                it = (flush ? it->first >= id : it->first > id) ? pred_time_histories.erase(it) : std::next(it);
+        }
         void update (uint64_t seq_no, uint8_t piece, uint64_t PC, bool resolveDir, bool predDir, uint64_t nextPC)
         {
             const auto pred_hist_key = get_unique_inst_id(seq_no, piece);
             const auto& pred_time_history = pred_time_histories.at(pred_hist_key);
             update(PC, resolveDir, predDir, nextPC, pred_time_history);
-            pred_time_histories.erase(pred_hist_key);
+            // Spike: the checkpoint is kept until the branch commits (squashes).
         }
 
         void update (uint64_t PC, bool resolveDir, bool pred_taken, uint64_t nextPC, const SampleHist& hist_to_use)

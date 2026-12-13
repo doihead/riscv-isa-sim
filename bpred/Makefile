@@ -39,7 +39,8 @@ LIBS    := $(patsubst %,$(BUILD_DIR)/lib%.so,$(NAMES))
 
 # CBP2025 predictors: each directory cbp/<name>/ holds a submission for the
 # CBP2025 simulator (its cond_branch_predictor_interface.cc and other .cc/.h
-# files, unchanged); an optional cbp/<name>/cxxflags adds compiler flags
+# files, unchanged but for a notify_squash hook, see cbp_wrapper.cc); an
+# optional cbp/<name>/cxxflags adds compiler flags
 # (e.g. -O3 -DUSE_LOG_RBIAS).  cbp_wrapper.cc adapts it to spike, and
 # cbp_compat/ supplies the simulator's lib/sim_common_structs.h.
 CBP_DIR   ?= $(HERE)/cbp
