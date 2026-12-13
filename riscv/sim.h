@@ -77,7 +77,7 @@ public:
   virtual void proc_reset(unsigned id) override;
 
   static const size_t INTERLEAVE = 5000;
-  static const size_t INSNS_PER_RTC_TICK = 100; // 10 MHz clock for 1 BIPS core
+  static const size_t INSNS_PER_RTC_TICK = 100; // default of cfg_t::insns_per_rtc_tick (--insns-per-rtc-tick)
   static const size_t CPU_HZ = 1000000000; // 1GHz CPU
 
 private:
@@ -175,6 +175,12 @@ public:
   // enumerate processors, which segfaults if procs hasn't been initialized
   // yet.
   debug_module_t debug_module;
+
+  // Instructions (per hart, as a round of slices counts them) not yet turned
+  // into a CLINT tick, when cfg->insns_per_rtc_tick does not divide
+  // INTERLEAVE; saved in checkpoints.  Last, so that plugins built against
+  // older headers still see the members above at the same offsets.
+  reg_t rtc_insn_residue = 0;
 };
 
 extern volatile bool ctrlc_pressed;

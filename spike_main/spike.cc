@@ -74,6 +74,9 @@ static void help(int exit_code = 1)
   fprintf(stderr, "  --branch-predictor-roi  Only predict user-mode branches between the FireSim\n");
   fprintf(stderr, "                          start and end triggers (addi x0,x1,0 / addi x0,x2,0,\n");
   fprintf(stderr, "                          run by firesim-start-trigger / firesim-end-trigger).\n");
+  fprintf(stderr, "  --branch-predictor-roi-all-modes\n");
+  fprintf(stderr, "                        Same, but count every privilege mode (U, S and M)\n");
+  fprintf(stderr, "                          between the triggers, as minstret does\n");
   fprintf(stderr, "  --branch-predictor-history=branch|packet\n");
   fprintf(stderr, "                        Global history: one bit per conditional branch\n");
   fprintf(stderr, "                          [default], or at most one bit per fetch packet, as\n");
@@ -113,6 +116,10 @@ static void help(int exit_code = 1)
   fprintf(stderr, "                          instructions reach each <pos> (k/M/G suffixes), then\n");
   fprintf(stderr, "                          stop after the last one. Needs a branch predictor\n");
   fprintf(stderr, "                          (e.g. --branch-predictor-windows=count)\n");
+  fprintf(stderr, "  --bbv=<file>@<n>      Write SimPoint basic block vectors to <file>: one line\n");
+  fprintf(stderr, "                          per <n> counted instructions of hart 0 (k/M/G\n");
+  fprintf(stderr, "                          suffixes). Needs a branch predictor (e.g.\n");
+  fprintf(stderr, "                          --branch-predictor-windows=count)\n");
   fprintf(stderr, "  --restore=<dir>       Start from checkpoint <dir> (same binary, -p, -m, --isa\n");
   fprintf(stderr, "                          and devices as when it was saved)\n");
   fprintf(stderr, "  --branch-predictor-progress=<n>\n");
@@ -134,6 +141,11 @@ static void help(int exit_code = 1)
   fprintf(stderr, "  --bootargs=<args>     Provide custom bootargs for kernel [default: %s]\n",
           DEFAULT_KERNEL_BOOTARGS);
   fprintf(stderr, "  --real-time-clint     Increment clint time at real-time rate\n");
+  fprintf(stderr, "  --insns-per-rtc-tick=<n>\n");
+  fprintf(stderr, "                        Instructions per hart per CLINT mtime tick [default 100]\n");
+  fprintf(stderr, "  --no-time-csr         No time/timeh CSRs, even with Zicntr (reading time traps,\n");
+  fprintf(stderr, "                          as on cores without one, e.g. BOOM); cycle and instret\n");
+  fprintf(stderr, "                          stay\n");
   fprintf(stderr, "  --triggers=<n>        Number of supported triggers [default 4]\n");
   fprintf(stderr, "  --dm-progsize=<words> Progsize for the debug module [default 2]\n");
   fprintf(stderr, "  --dm-sba=<bits>       Debug system bus access supports up to "
@@ -472,6 +484,10 @@ int main(int argc, char** argv)
   parser.option(0, "initrd", 1, [&](const char* s){initrd = s;});
   parser.option(0, "bootargs", 1, [&](const char* s){cfg.bootargs = s;});
   parser.option(0, "real-time-clint", 0, [&](const char UNUSED *s){cfg.real_time_clint = true;});
+  parser.option(0, "insns-per-rtc-tick", 1, [&](const char *s){
+    cfg.insns_per_rtc_tick = atoul_nonzero_safe(s);
+  });
+  parser.option(0, "no-time-csr", 0, [&](const char UNUSED *s){cfg.time_csr = false;});
   parser.option(0, "triggers", 1, [&](const char *s){cfg.trigger_count = atoul_safe(s);});
   parser.option(0, "extlib", 1, [&](const char *s){
     void *lib = dlopen(s, RTLD_NOW | RTLD_GLOBAL);
@@ -531,6 +547,8 @@ int main(int argc, char** argv)
                 [&](const char* s){branch_predictor_list = s;});
   parser.option(0, "branch-predictor-roi", 0,
                 [&](const char UNUSED *s){bp_opts.roi_only = true;});
+  parser.option(0, "branch-predictor-roi-all-modes", 0,
+                [&](const char UNUSED *s){bp_opts.roi_only = true; bp_opts.roi_all_modes = true;});
   parser.option(0, "branch-predictor-history", 1, [&](const char* s){
     if (!strcmp(s, "packet"))
       bp_opts.packet_history = true;
@@ -640,6 +658,20 @@ int main(int argc, char** argv)
     }
   });
   parser.option(0, "restore", 1, [&](const char* s){restore_dir = s;});
+  parser.option(0, "bbv", 1, [&](const char* s){
+    const char* at = strrchr(s, '@');
+    char* end = nullptr;
+    uint64_t v = at ? strtoull(at + 1, &end, 10) : 0;
+    if (at && *end == 'k') { v *= 1000ull; end++; }
+    else if (at && *end == 'M') { v *= 1000000ull; end++; }
+    else if (at && *end == 'G') { v *= 1000000000ull; end++; }
+    if (!at || at == s || end == at + 1 || *end || !v) {
+      fprintf(stderr, "--bbv: expected <file>@<interval>, got '%s'\n", s);
+      exit(-1);
+    }
+    bp_opts.bbv_path.assign(s, at - s);
+    bp_opts.bbv_interval = v;
+  });
   parser.option(0, "branch-predictor-progress", 1, [&](const char* s){
     char* end;
     uint64_t v = strtoull(s, &end, 10);

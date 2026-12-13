@@ -7,7 +7,8 @@
 //   state.txt          sections ("== name") of "key value" lines: every hart
 //                      (pc, privilege, x/f registers, CSRs, counters, mip,
 //                      vector unit), each hart's branch-predictor model
-//                      position/history, the CLINT, PLIC and UARTs
+//                      position/history, the CLINT, PLIC and UARTs (NS16550
+//                      and SiFive), and the CLINT tick remainder
 //   mem<i>.bin.zst     memory region i: (page number, 4 KiB) records for its
 //                      non-zero pages, compressed with zstd (or .gz, gzip)
 // It is taken at the start of a round of hart slices (sim_t::idle with
@@ -15,14 +16,19 @@
 // just ticked, and restored at the same point, so a restored run continues
 // exactly as the original would have.
 //
-// Not saved: devices other than the CLINT, PLIC, NS16550 UARTs and memories
-// (e.g. block devices from --device; use a disk-less image), debug-mode and
-// trigger state, and predictor tables (windows warm them up).
+// Not saved: devices other than the CLINT, PLIC, UARTs and memories (e.g.
+// block devices from --device; use a disk-less image), debug-mode and
+// trigger state, and predictor tables (windows warm them up).  SiFive UARTs
+// (sifive,uart0 in the device tree; a plugin device spike cannot see into)
+// are saved through their registers: txctrl, rxctrl, div and ie; characters
+// waiting in their receive FIFO are not (a warning says if there are any).
 
 #include "sim.h"
 #include "devices.h"
 #include "processor.h"
 #include "mmu.h"
+#include "dts.h"
+#include "libfdt.h"
 #include <cinttypes>
 #include <cstring>
 #include <chrono>
@@ -242,6 +248,28 @@ std::string tagged(const std::string& kind, size_t i)
   return kind + " " + std::to_string(i);
 }
 
+// SiFive UART registers saved, in restore order (ie last: writing it drives
+// the interrupt line, which the PLIC's own restore then supersedes).
+const reg_t SIFIVE_UART_TXCTRL = 0x08, SIFIVE_UART_RXCTRL = 0x0c, SIFIVE_UART_IE = 0x10,
+            SIFIVE_UART_IP = 0x14, SIFIVE_UART_DIV = 0x18;
+const reg_t sifive_uart_regs[] = {SIFIVE_UART_TXCTRL, SIFIVE_UART_RXCTRL, SIFIVE_UART_DIV, SIFIVE_UART_IE};
+
+// Base addresses of the device tree's SiFive UARTs.
+std::vector<reg_t> sifive_uarts(const std::string& dtb)
+{
+  std::vector<reg_t> bases;
+  const void* fdt = dtb.data();
+  if (dtb.empty() || fdt_check_header(fdt) != 0)
+    return bases;
+  for (int node = fdt_node_offset_by_compatible(fdt, -1, "sifive,uart0"); node >= 0;
+       node = fdt_node_offset_by_compatible(fdt, node, "sifive,uart0")) {
+    reg_t base;
+    if (fdt_get_node_addr_size(fdt, node, &base, nullptr, "reg") == 0)
+      bases.push_back(base);
+  }
+  return bases;
+}
+
 } // namespace
 
 void sim_t::save_checkpoint(const std::string& dir)
@@ -265,6 +293,24 @@ void sim_t::save_checkpoint(const std::string& dir)
     else if (auto pl = dynamic_cast<plic_t*>(dev.get())) { o << "== plic\n"; pl->save(o); }
     else if (auto u = dynamic_cast<ns16550_t*>(dev.get())) { o << "== " << tagged("uart", uarts++) << "\n"; u->save(o); }
   }
+  auto sbases = sifive_uarts(dtb);
+  for (size_t i = 0; i < sbases.size(); i++) {
+    uint32_t v[4], ip = 0;
+    bool ok = bus.load(sbases[i] + SIFIVE_UART_IP, 4, (uint8_t*)&ip);
+    for (size_t r = 0; ok && r < 4; r++)
+      ok = bus.load(sbases[i] + sifive_uart_regs[r], 4, (uint8_t*)&v[r]);
+    if (!ok)
+      continue;  // in the device tree, but no such device (no --device sifive_uart)
+    o << "== " << tagged("sifive_uart", i) << "\nbase " << sbases[i];
+    for (size_t r = 0; r < 4; r++)
+      o << "\nreg " << sifive_uart_regs[r] << " " << v[r];
+    o << "\n";
+    // ip.rxwm with rxctrl's watermark at 0: the receive FIFO is not empty.
+    if ((ip & 2) && ((v[1] >> 16) & 7) == 0)
+      fprintf(stderr, "bpred-checkpoint warning: SiFive UART at 0x%" PRIx64 " has received characters, which are not saved\n",
+              (uint64_t)sbases[i]);
+  }
+  o << "== rtc\nresidue " << rtc_insn_residue << "\ninsns_per_tick " << cfg->insns_per_rtc_tick << "\n";
   o.close();
 
   for (size_t i = 0; i < mems.size(); i++) {
@@ -313,6 +359,42 @@ void sim_t::restore_checkpoint(const std::string& dir)
 
   if (debug_mmu)
     debug_mmu->flush_tlb();
+
+  // SiFive UARTs first: writing ie sets their interrupt line, and the PLIC's
+  // restore below must have the last word on what is pending.
+  auto sbases = sifive_uarts(dtb);
+  for (size_t i = 0; i < sbases.size(); i++) {
+    auto it = sections.find(tagged("sifive_uart", i));
+    if (it == sections.end())
+      continue;
+    std::istringstream in(it->second);
+    std::string key;
+    while (in >> key) {
+      reg_t a, v;
+      if (key == "base") {
+        in >> a;
+        if (a != sbases[i])
+          throw std::runtime_error("checkpoint: SiFive UART " + std::to_string(i) + " was at another address");
+      } else if (key == "reg") {
+        in >> a >> v;
+        uint32_t w = v;
+        if (!bus.store(sbases[i] + a, 4, (const uint8_t*)&w))
+          throw std::runtime_error("checkpoint: no SiFive UART device to restore (add --device sifive_uart)");
+      }
+    }
+  }
+  {
+    std::istringstream in(sections["rtc"]);
+    std::string key;
+    while (in >> key) {
+      reg_t v;
+      in >> v;
+      if (key == "residue") rtc_insn_residue = v;
+      else if (key == "insns_per_tick" && v != cfg->insns_per_rtc_tick)
+        fprintf(stderr, "bpred-checkpoint warning: saved with --insns-per-rtc-tick=%" PRIu64 ", restored with %" PRIu64 "\n",
+                (uint64_t)v, (uint64_t)cfg->insns_per_rtc_tick);
+    }
+  }
 
   size_t uarts = 0;
   reg_t mtime = 0;

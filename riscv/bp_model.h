@@ -49,6 +49,7 @@ struct bp_window_t {
 
 struct bp_options_t {
   bool roi_only = false;
+  bool roi_all_modes = false;       // with roi_only: count U, S and M mode, not only U
   bool windowed = false;            // false: measure the whole run
   std::vector<bp_window_t> windows; // sorted, not overlapping; empty: count only
   bool packet_history = false;
@@ -75,6 +76,13 @@ struct bp_options_t {
   // instructions old (RUNLTS invalidates digests after 256 instructions).
   unsigned digest_delay = 32;
   unsigned digest_stale = 256;
+  // Basic block vectors for SimPoint (--bbv=<file>@<interval>): every
+  // bbv_interval counted instructions, one line in SimPoint's .bb format
+  // ("T:<block id>:<instructions> :<id>:<n> ..."); a block is a run of
+  // counted instructions that ends at a conditional branch, a jump, or any
+  // other break in sequential flow, and is identified by its first pc.
+  std::string bbv_path;
+  uint64_t bbv_interval = 0;
 };
 
 // Runs a hart's predictors over its committed branch stream and keeps the
@@ -129,6 +137,26 @@ class bp_model_t
   bool has_cbp_predictors() const { return has_cbp; }
   void on_insn_cbp(const cbp_insn_t& in);
   void on_reg_write(unsigned r) { if (r > 0 && r < 32) prod[r] = roi_pos - 1; }
+  // Basic block vectors: call after on_insn() for every counted instruction;
+  // next_pc is where execution continues, cond_branch says it was one.
+  bool records_bbv() const { return bbv_file != nullptr; }
+  void on_bbv(uint64_t pc, unsigned len, uint64_t next_pc, bool cond_branch)
+  {
+    if (bbv_len && pc != bbv_next_pc)
+      bbv_end_block();
+    if (!bbv_len)
+      bbv_start = pc;
+    bbv_len++;
+    bbv_next_pc = next_pc;
+    if (cond_branch || next_pc != pc + len)
+      bbv_end_block();
+    if (roi_pos % opts.bbv_interval == 0)
+      bbv_end_interval();
+  }
+  bp_model_t() = default;
+  bp_model_t(const bp_model_t&) = delete;  // owns the BBV file
+  bp_model_t& operator=(const bp_model_t&) = delete;
+  ~bp_model_t();
 
   // The original one-line summary, then the bpred-* report lines.
   void print(const char* name, uint32_t core) const;
@@ -222,6 +250,15 @@ class bp_model_t
   std::vector<ring_entry_t> ring;  // last report_depth branches
   uint64_t ring_count = 0;
   uint64_t rng = 0x9e3779b97f4a7c15ull;
+
+  // Basic block vectors.
+  FILE* bbv_file = nullptr;
+  std::unordered_map<uint64_t, uint32_t> bbv_ids;  // block start pc -> id (1, 2, ...)
+  std::vector<uint64_t> bbv_counts;                // per id, this interval
+  std::vector<uint32_t> bbv_touched;               // ids counted this interval
+  uint64_t bbv_start = 0, bbv_len = 0, bbv_next_pc = 0, bbv_intervals = 0;
+  void bbv_end_block();
+  void bbv_end_interval();
 };
 
 #endif

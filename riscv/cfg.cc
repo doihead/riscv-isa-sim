@@ -48,4 +48,6 @@ cfg_t::cfg_t()
   real_time_clint  = false;
   trigger_count    = 4;
   cache_blocksz    = 64;
+  insns_per_rtc_tick = 100;  // 10 MHz clock for a 1 BIPS core
+  time_csr         = true;
 }

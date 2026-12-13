@@ -334,7 +334,7 @@ std::string ns16550_generate_dts(const sim_t* sim, const std::vector<std::string
   s << std::hex
     << "    SERIAL0: ns16550@" << NS16550_BASE << " {\n"
        "      compatible = \"ns16550a\";\n"
-       "      clock-frequency = <" << std::dec << (sim->CPU_HZ/sim->INSNS_PER_RTC_TICK) << ">;\n"
+       "      clock-frequency = <" << std::dec << (sim->CPU_HZ/sim->get_cfg().insns_per_rtc_tick) << ">;\n"
        "      interrupt-parent = <&PLIC>;\n"
        "      interrupts = <" << std::dec << NS16550_INTERRUPT_ID;
   reg_t ns16550bs = NS16550_BASE;

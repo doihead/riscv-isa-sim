@@ -143,7 +143,7 @@ sim_t::sim_t(const cfg_t *cfg, bool halted,
       const std::vector<std::string>& sargs = factory_sargs.second;
       device_nodes.append(factory->generate_dts(this, sargs));
     }
-    dts = make_dts(INSNS_PER_RTC_TICK, CPU_HZ, cfg, mems, device_nodes);
+    dts = make_dts(cfg->insns_per_rtc_tick, CPU_HZ, cfg, mems, device_nodes);
     dtb = dts_to_dtb(dts);
   }
 
@@ -299,7 +299,9 @@ void sim_t::step(size_t n)
       procs[current_proc]->get_mmu()->yield_load_reservation();
       if (++current_proc == procs.size()) {
         current_proc = 0;
-        reg_t rtc_ticks = INTERLEAVE / INSNS_PER_RTC_TICK;
+        rtc_insn_residue += INTERLEAVE;
+        reg_t rtc_ticks = rtc_insn_residue / cfg->insns_per_rtc_tick;
+        rtc_insn_residue %= cfg->insns_per_rtc_tick;
         for (auto &dev : devices) dev->tick(rtc_ticks);
       }
     }
@@ -335,8 +337,10 @@ void sim_t::set_branch_predictors(const std::vector<branch_predictor_factory_t>&
     // guest pins the benchmark and its triggers there); other harts' models
     // must not trigger them.
     bp_options_t o = opts;
-    if (i != 0)
+    if (i != 0) {
       o.checkpoints.clear();
+      o.bbv_path.clear();
+    }
     procs[i]->set_branch_predictors(bps, o);
   }
 }

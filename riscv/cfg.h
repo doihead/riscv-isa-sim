@@ -80,6 +80,10 @@ public:
   reg_t                   trigger_count;
   reg_t                   cache_blocksz;
   std::optional<abstract_sim_if_t*> external_simulator;
+  // Added at the end so that plugins built against older headers still see
+  // the fields above at the same offsets.
+  reg_t                   insns_per_rtc_tick;  // instructions per CLINT mtime tick
+  bool                    time_csr;            // with Zicntr: false drops only time/timeh
 
   size_t nprocs() const { return hartids.size(); }
   size_t max_hartid() const { return hartids.back(); }

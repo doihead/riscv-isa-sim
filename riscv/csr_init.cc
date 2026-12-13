@@ -62,7 +62,11 @@ void state_t::csr_init(processor_t* const proc, reg_t max_isa)
   if (proc->extension_enabled_const(EXT_ZICNTR)) {
     add_csr(CSR_INSTRET, std::make_shared<counter_proxy_csr_t>(proc, CSR_INSTRET, minstret));
     add_csr(CSR_CYCLE, std::make_shared<counter_proxy_csr_t>(proc, CSR_CYCLE, mcycle));
-    add_csr(CSR_TIME, time_proxy = std::make_shared<counter_proxy_csr_t>(proc, CSR_TIME, time));
+    // --no-time-csr: like cores (e.g. BOOM) without a time CSR, where reading
+    // it traps and M-mode software emulates it from the CLINT's mtime.
+    time_proxy = std::make_shared<counter_proxy_csr_t>(proc, CSR_TIME, time);
+    if (proc->get_cfg().time_csr)
+      add_csr(CSR_TIME, time_proxy);
   }
   if (xlen == 32) {
     csr_t_p minstreth, mcycleh;
@@ -74,7 +78,8 @@ void state_t::csr_init(processor_t* const proc, reg_t max_isa)
       auto timeh = std::make_shared<rv32_high_csr_t>(proc, CSR_TIMEH, time);
       add_csr(CSR_INSTRETH, std::make_shared<counter_proxy_csr_t>(proc, CSR_INSTRETH, minstreth));
       add_csr(CSR_CYCLEH, std::make_shared<counter_proxy_csr_t>(proc, CSR_CYCLEH, mcycleh));
-      add_csr(CSR_TIMEH, std::make_shared<counter_proxy_csr_t>(proc, CSR_TIMEH, timeh));
+      if (proc->get_cfg().time_csr)
+        add_csr(CSR_TIMEH, std::make_shared<counter_proxy_csr_t>(proc, CSR_TIMEH, timeh));
     }
   } else {
     add_csr(CSR_MINSTRET, minstret);

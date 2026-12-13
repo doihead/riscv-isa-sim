@@ -64,6 +64,59 @@ void bp_model_t::configure(const bp_options_t& o, const std::vector<branch_predi
   pending_snaps.clear();
   pending_head = 0;
   sites.clear();
+  if (bbv_file)
+    fclose(bbv_file);
+  bbv_file = nullptr;
+  if (!opts.bbv_path.empty() && opts.bbv_interval) {
+    bbv_file = fopen(opts.bbv_path.c_str(), "w");
+    if (!bbv_file) {
+      fprintf(stderr, "--bbv: cannot write %s\n", opts.bbv_path.c_str());
+      exit(-1);
+    }
+  }
+  bbv_ids.clear();
+  bbv_counts.assign(1, 0);
+  bbv_touched.clear();
+  bbv_len = bbv_intervals = 0;
+}
+
+bp_model_t::~bp_model_t()
+{
+  if (bbv_file)
+    fclose(bbv_file);
+}
+
+void bp_model_t::bbv_end_block()
+{
+  if (!bbv_len)
+    return;
+  auto it = bbv_ids.find(bbv_start);
+  uint32_t id;
+  if (it == bbv_ids.end()) {
+    id = bbv_counts.size();
+    bbv_ids.emplace(bbv_start, id);
+    bbv_counts.push_back(0);
+  } else {
+    id = it->second;
+  }
+  if (!bbv_counts[id])
+    bbv_touched.push_back(id);
+  bbv_counts[id] += bbv_len;
+  bbv_len = 0;
+}
+
+// A block that spans the boundary is split: each interval counts its part.
+void bp_model_t::bbv_end_interval()
+{
+  bbv_end_block();
+  fputc('T', bbv_file);
+  for (uint32_t id : bbv_touched) {
+    fprintf(bbv_file, ":%u:%" PRIu64 " ", id, bbv_counts[id]);
+    bbv_counts[id] = 0;
+  }
+  fputc('\n', bbv_file);
+  bbv_touched.clear();
+  bbv_intervals++;
 }
 
 // Each digest predictor's view of the registers at the prediction point of
@@ -486,12 +539,19 @@ void bp_model_t::print_config() const
       w += (i ? "," : "") + std::to_string(opts.windows[i].start) + "+" +
            std::to_string(opts.windows[i].warm) + "+" + std::to_string(opts.windows[i].measure);
   }
-  fprintf(stderr, "bpred-config history=%s history_bits=%u fetch_bytes=%u update_lag=%u%s slot_predicts=%d roi=%d"
+  fprintf(stderr, "bpred-config history=%s history_bits=%u fetch_bytes=%u update_lag=%u%s slot_predicts=%d roi=%d roi_modes=%s"
           " predictors=%zu windows=%s digest_delay=%u digest_stale=%u\n",
           opts.packet_history ? "packet" : "branch", opts.history_bits, opts.fetch_bytes,
           opts.update_lag, opts.update_lag_insns ? "i" : "",
-          opts.slot_predicts, opts.roi_only, preds.size(), w.c_str(), opts.digest_delay,
+          opts.slot_predicts, opts.roi_only, opts.roi_all_modes ? "all" : "user", preds.size(), w.c_str(), opts.digest_delay,
           opts.digest_stale);
+  if (bbv_file) {
+    fflush(bbv_file);
+    // The last, partial interval is not written (as valgrind's exp-bbv).
+    fprintf(stderr, "bpred-bbv file=%s interval=%" PRIu64 " intervals=%" PRIu64 " blocks=%zu unwritten_insns=%" PRIu64 "\n",
+            opts.bbv_path.c_str(), opts.bbv_interval, bbv_intervals, bbv_ids.size(),
+            roi_pos % opts.bbv_interval);
+  }
 }
 
 void bp_model_t::print(const char* name, uint32_t core) const

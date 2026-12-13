@@ -165,7 +165,8 @@ inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn, reg_t np
   const uint64_t bits = insn.bits();
 
   // With --branch-predictor-roi, only user-mode branches between the FireSim
-  // start trigger (addi x0, x1, 0) and end trigger (addi x0, x2, 0) count.
+  // start trigger (addi x0, x1, 0) and end trigger (addi x0, x2, 0) count;
+  // with --branch-predictor-roi-all-modes, every instruction between them.
   if (bpred.options().roi_only) {
     if (bits == 0x00008013) {
       branch_predictor_in_roi = true;
@@ -175,7 +176,7 @@ inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn, reg_t np
       branch_predictor_in_roi = false;
       return;
     }
-    if (!branch_predictor_in_roi || state.prv != PRV_U)
+    if (!branch_predictor_in_roi || (state.prv != PRV_U && !bpred.options().roi_all_modes))
       return;
   }
 
@@ -265,6 +266,9 @@ inline void processor_t::update_branch_predictor(reg_t pc, insn_t insn, reg_t np
     bpred.on_insn_cbp(in);
   }
   #undef CF_IS
+
+  if (bpred.records_bbv())
+    bpred.on_bbv(pc, insn.length(), (npc & 1) ? pc + insn.length() : npc, is_branch);
 
   if (!is_branch)
     return;
