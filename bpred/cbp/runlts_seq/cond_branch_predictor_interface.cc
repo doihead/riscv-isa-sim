@@ -89,15 +89,17 @@ void spec_update(uint64_t seq_no, uint8_t piece, uint64_t pc, InstClass inst_cla
     if (inst_class == InstClass::condBranchInstClass) {
         isca2026_RUNLTS.history_update(seq_no, piece, pc, br_type, pred_dir, resolve_dir, next_pc);
     } else {
+        isca2026_RUNLTS.checkpoint(seq_no, piece);  // Spike: so a squash can rewind here
         isca2026_RUNLTS.TrackOtherInst(pc, br_type, pred_dir, resolve_dir, next_pc);
     }
 }
 
-// Spike extension: a mispredicted conditional branch resolves with resolve_dir
-// (spec_update had the predicted direction); see bpred/cbp_wrapper.cc.
-void notify_squash(uint64_t seq_no, uint8_t piece, uint64_t pc, InstClass inst_class, const bool resolve_dir, const uint64_t next_pc)
+// Spike extension: a mispredicted branch resolves with resolve_dir / next_pc
+// (spec_update had the predicted ones), or (flush) this instruction and
+// everything younger are thrown away; see bpred/cbp_wrapper.cc.
+void notify_squash(uint64_t seq_no, uint8_t piece, uint64_t pc, InstClass inst_class, const bool resolve_dir, const uint64_t next_pc, const bool flush)
 {
-    isca2026_RUNLTS.squash(seq_no, piece, pc, br_type_of(inst_class), resolve_dir, next_pc);
+    isca2026_RUNLTS.squash(seq_no, piece, pc, flush ? 0 : br_type_of(inst_class), resolve_dir, next_pc, flush);
 }
 
 //
@@ -161,6 +163,7 @@ void notify_instr_execute_resolve(uint64_t seq_no, uint8_t piece, uint64_t pc, c
 // For the sample predictor implementation, we do not leverage commit information
 void notify_instr_commit(uint64_t seq_no, uint8_t piece, uint64_t pc, const bool pred_dir, const ExecuteInfo& _exec_info, const uint64_t commit_cycle)
 {
+    isca2026_RUNLTS.commit(seq_no, piece);  // Spike: free the branch's checkpoint
 }
 
 //

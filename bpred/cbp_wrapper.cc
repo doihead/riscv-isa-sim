@@ -9,13 +9,15 @@
 // instruction's counted position; piece is always 0.
 //
 // Unlike in CBP2025, spec_update gets the PREDICTED direction and next pc
-// (as resolve_dir and next_pc), and a mispredicted conditional branch is
-// reported to one more hook, which the submission must define:
+// (as resolve_dir and next_pc), and squashes are reported to one more hook,
+// which the submission must define:
 //   void notify_squash(uint64_t seq_no, uint8_t piece, uint64_t pc, InstClass inst_class,
-//                      const bool resolve_dir, const uint64_t next_pc);
-// It is called as the branch resolves, before its notify_instr_execute_resolve:
-// the predictor walks its speculative state back to just after this branch,
-// now with the real outcome, and forgets everything younger.
+//                      const bool resolve_dir, const uint64_t next_pc, const bool flush);
+// flush = false: a mispredicted branch resolves (before its
+// notify_instr_execute_resolve); the predictor walks its speculative state
+// back to just after it, now with the real outcome and next pc, and forgets
+// everything younger.  flush = true: this instruction and everything younger
+// are thrown away; only seq_no is meaningful (see branch_predictor_cbp_t).
 //
 // The submission keeps its state in globals, so each library holds one CBP
 // predictor, and its symbols stay private to it (-fvisibility=hidden).
@@ -39,7 +41,7 @@ void notify_instr_decode(uint64_t seq_no, uint8_t piece, uint64_t pc, const Deco
 void notify_agen_complete(uint64_t seq_no, uint8_t piece, uint64_t pc, const DecodeInfo& decode_info,
                           const uint64_t mem_va, const uint64_t mem_sz, const uint64_t agen_cycle);
 void notify_squash(uint64_t seq_no, uint8_t piece, uint64_t pc, InstClass inst_class,
-                   const bool resolve_dir, const uint64_t next_pc);
+                   const bool resolve_dir, const uint64_t next_pc, const bool flush);
 void notify_instr_execute_resolve(uint64_t seq_no, uint8_t piece, uint64_t pc, const bool pred_dir,
                                   const ExecuteInfo& exec_info, const uint64_t execute_cycle);
 void notify_instr_commit(uint64_t seq_no, uint8_t piece, uint64_t pc, const bool pred_dir,
@@ -107,9 +109,10 @@ class cbp_branch_predictor_t : public branch_predictor_cbp_t
   {
     ::notify_agen_complete(in.seq, 0, in.pc, decode_info(in), in.mem_va, in.mem_sz, in.seq);
   }
-  void cbp_squash(const cbp_insn_t& in) override
+  void cbp_squash(const cbp_insn_t& in, cbp_squash_kind_t kind) override
   {
-    ::notify_squash(in.seq, 0, in.pc, static_cast<InstClass>(in.cls), in.taken, in.next_pc);
+    ::notify_squash(in.seq, 0, in.pc, static_cast<InstClass>(in.cls), in.taken, in.next_pc,
+                    kind == CBP_SQUASH_FLUSH);
   }
   void cbp_execute(const cbp_insn_t& in, bool pred_dir) override
   {

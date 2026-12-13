@@ -1129,16 +1129,36 @@ class CBP2016_TAGE_SC_L
             HistoryUpdate (PC, brtype, pred_taken, taken, nextPC);
         }
 
-        // Spike extension (cbp_squash): a mispredicted conditional branch resolves.
-        // Back to the history checkpointed at its prediction, then its real
-        // outcome; younger checkpoints belong to squashed instructions.
-        void squash (uint64_t seq_no, uint8_t piece, UINT64 PC, int brtype, bool taken, UINT64 nextPC)
+        // Spike extensions (see bpred/cbp_wrapper.cc): a checkpoint per branch
+        // (conditional ones at prediction, others before their history
+        // update), kept until the branch commits, so a squash can rewind to any point.
+        void checkpoint (uint64_t seq_no, uint8_t piece)
+        {
+            pred_time_histories.insert_or_assign(get_unique_inst_id(seq_no, piece), active_hist);
+        }
+        void commit (uint64_t seq_no, uint8_t piece)
+        {
+            pred_time_histories.erase(get_unique_inst_id(seq_no, piece));
+        }
+        // flush = false: back to the mispredicted branch's checkpoint, then its
+        // real outcome; flush = true: back to the state before the oldest
+        // branch at or after this instruction; younger checkpoints dropped.
+        void squash (uint64_t seq_no, uint8_t piece, uint64_t PC, int brtype, bool taken, uint64_t nextPC, bool flush)
         {
             const auto id = get_unique_inst_id(seq_no, piece);
-            active_hist = pred_time_histories.at(id);
-            HistoryUpdate (PC, brtype, taken, taken, nextPC);
+            if (flush) {
+                auto oldest = pred_time_histories.end();
+                for (auto it = pred_time_histories.begin(); it != pred_time_histories.end(); ++it)
+                    if (it->first >= id && (oldest == pred_time_histories.end() || it->first < oldest->first))
+                        oldest = it;
+                if (oldest != pred_time_histories.end())
+                    active_hist = oldest->second;
+            } else {
+                active_hist = pred_time_histories.at(id);
+                HistoryUpdate (PC, brtype, taken, taken, nextPC);
+            }
             for (auto it = pred_time_histories.begin(); it != pred_time_histories.end();)
-                it = it->first > id ? pred_time_histories.erase(it) : std::next(it);
+                it = (flush ? it->first >= id : it->first > id) ? pred_time_histories.erase(it) : std::next(it);
         }
 
         void HistoryUpdate (UINT64 PC, int brtype, bool pred_taken, bool taken, UINT64 nextPC)
@@ -1254,7 +1274,7 @@ class CBP2016_TAGE_SC_L
             //} 
             // remove checkpointed hist
             update(PC, resolveDir, pred_taken, nextPC, pred_time_history);
-            pred_time_histories.erase(pred_hist_key);
+            // Spike: the checkpoint is kept until the branch commits (squashes).
         }
 
         void update (UINT64 PC, bool resolveDir, bool pred_taken, UINT64 nextPC, const cbp_hist_t& hist_to_use)

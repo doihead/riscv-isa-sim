@@ -21,7 +21,10 @@ public:
     void history_update(u64 seq_no, u8 piece, u64 PC, int brtype, bool pred_dir, bool resolve_dir, u64 nextPC);
     void TrackOtherInst(u64 PC, int brtype, bool pred_dir, bool resolve_dir, u64 nextPC);
     void terminate();
-    void squash(u64 seq_no, u8 piece, u64 PC, int brtype, bool taken, u64 nextPC);  // Spike extension
+    // Spike extensions
+    void squash(u64 seq_no, u8 piece, u64 PC, int brtype, bool taken, u64 nextPC, bool flush);
+    void checkpoint(u64 seq_no, u8 piece);
+    void commit(u64 seq_no, u8 piece);
     void decode_notify(u64 seq_no, u8 piece, u64 dst_reg);
     void execute_notify(u64 seq_no, u8 piece, u64 dst_reg, u64 value);
 } inline isca2026_RUNLTS;

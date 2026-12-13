@@ -101,6 +101,7 @@ void spec_update(uint64_t seq_no, uint8_t piece, uint64_t pc, InstClass inst_cla
     }
     else
     {
+        cbp2016_tage_sc_l.checkpoint(seq_no, piece);  // Spike: so a squash can rewind here
         cbp2016_tage_sc_l.TrackOtherInst(pc, br_type, pred_dir, resolve_dir, next_pc);
     }
 
@@ -113,13 +114,18 @@ void spec_update(uint64_t seq_no, uint8_t piece, uint64_t pc, InstClass inst_cla
 // Along with the unique identifying ids(seq_no, piece), PC of the instruction, decode info and cycle are also provided as inputs
 //
 // For the sample predictor implementation, we do not leverage decode information
-// Spike extension: a mispredicted conditional branch resolves with resolve_dir
-// (spec_update had the predicted direction); see bpred/cbp_wrapper.cc.
-void notify_squash(uint64_t seq_no, uint8_t piece, uint64_t pc, InstClass inst_class, const bool resolve_dir, const uint64_t next_pc)
+// Spike extension: a mispredicted branch resolves with resolve_dir / next_pc
+// (spec_update had the predicted ones), or (flush) this instruction and
+// everything younger are thrown away; see bpred/cbp_wrapper.cc.
+void notify_squash(uint64_t seq_no, uint8_t piece, uint64_t pc, InstClass inst_class, const bool resolve_dir, const uint64_t next_pc, const bool flush)
 {
-    assert(inst_class == InstClass::condBranchInstClass);
-    cbp2016_tage_sc_l.squash(seq_no, piece, pc, 1 /*conditional*/, resolve_dir, next_pc);
-    cond_predictor_impl.squash(seq_no, piece, pc, resolve_dir, next_pc);
+    int br_type = 0;  // as in spec_update
+    if (inst_class == InstClass::condBranchInstClass) br_type = 1;
+    else if (inst_class == InstClass::uncondIndirectBranchInstClass || inst_class == InstClass::callIndirectInstClass ||
+             inst_class == InstClass::ReturnInstClass) br_type = 2;
+    cbp2016_tage_sc_l.squash(seq_no, piece, pc, br_type, resolve_dir, next_pc, flush);
+    if (flush || inst_class == InstClass::condBranchInstClass)
+        cond_predictor_impl.squash(seq_no, piece, pc, resolve_dir, next_pc, flush);
 }
 
 void notify_instr_decode(uint64_t seq_no, uint8_t piece, uint64_t pc, const DecodeInfo& _decode_info, const uint64_t decode_cycle)
@@ -172,6 +178,9 @@ void notify_instr_execute_resolve(uint64_t seq_no, uint8_t piece, uint64_t pc, c
 // For the sample predictor implementation, we do not leverage commit information
 void notify_instr_commit(uint64_t seq_no, uint8_t piece, uint64_t pc, const bool pred_dir, const ExecuteInfo& _exec_info, const uint64_t commit_cycle)
 {
+    // Spike: free the branch's checkpoints
+    cbp2016_tage_sc_l.commit(seq_no, piece);
+    cond_predictor_impl.commit(seq_no, piece);
 }
 
 //

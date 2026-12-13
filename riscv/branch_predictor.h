@@ -107,21 +107,32 @@ bool branch_predictor_has_digests(const char* name);
 //   cbp_predict      conditional branches, right after their fetch;
 //   cbp_spec_update  every branch, right after its fetch, with the PREDICTED
 //                    outcome: conditional branches the predicted direction
-//                    and next pc, unconditional ones taken and their real
-//                    target (targets are assumed predicted correctly);
+//                    and next pc, unconditional ones taken and their
+//                    target (Spike: the real one; a cycle-level model: the
+//                    predicted one, corrected by a squash if wrong);
 //   cbp_decode       class, destination and source registers;
 //   cbp_agen         loads and stores: virtual address and size;
-//   cbp_squash       a mispredicted conditional branch, as it resolves, with
-//                    its real outcome: the predictor walks its speculative
-//                    state (histories) back to just after this branch, and
-//                    forgets everything younger.  It comes just before the
-//                    branch's cbp_execute.  The predictor must keep whatever
-//                    it needs for this itself;
+//   cbp_squash       instructions fetched after some point are thrown away;
+//                    the predictor walks its speculative state (histories)
+//                    back to that point and forgets everything younger.
+//                    Two kinds:
+//                      CBP_SQUASH_MISPREDICT  i is a branch whose direction
+//                        or target was mispredicted; i itself stays, now with
+//                        its real outcome and next pc.  Comes just before the
+//                        branch's cbp_execute.
+//                      CBP_SQUASH_FLUSH  i and everything younger are thrown
+//                        away (exceptions, fences, frontend kills); only
+//                        i.seq is meaningful.  It may name an instruction
+//                        that has already executed (not committed).
+//                    The predictor must keep whatever it needs for this
+//                    itself (e.g. a checkpoint per branch, freed at commit).
+//                    Spike only issues mispredicts of conditional branches;
+//                    a cycle-level model (the MegaBoom surrogate) issues all.
 //   cbp_execute      once executed: branches' real outcome and next pc,
 //                    destination register value, address of loads/stores;
 //                    conditional branches train here;
 //   cbp_commit       in program order, after its execute.
-// Each stage is reached a fixed number of counted instructions after the
+// In Spike, each stage is reached a fixed number of counted instructions after the
 // instruction's fetch (bp_options_t::cbp, estimated for MegaBoom), so the
 // stages of different instructions interleave and executes of different
 // classes arrive out of order.  A mispredicted branch stops fetch until it
@@ -129,6 +140,8 @@ bool branch_predictor_has_digests(const char* name);
 // older instruction have been decoded and executed (address generation
 // included), then the branch is squashed.  Spike simulates only the correct
 // path, so nothing younger than a squashed branch has been fetched.
+// A model may also fetch an instruction again after a squash: it then gets
+// a new sequence number.
 // Fields not known yet at a stage are zero (taken, next_pc, dst_value,
 // mem_va, mem_sz before execute or agen; registers before decode).
 // Sequence numbers are the counted positions of the instructions.
@@ -137,6 +150,8 @@ enum cbp_inst_class_t : uint8_t {  // same values as CBP2025's InstClass
   CBP_UNCOND_DIRECT = 4, CBP_UNCOND_INDIRECT = 5, CBP_FP = 6, CBP_SLOW_ALU = 7,
   CBP_UNDEF = 8, CBP_CALL_DIRECT = 9, CBP_CALL_INDIRECT = 10, CBP_RETURN = 11,
 };
+
+enum cbp_squash_kind_t : uint8_t { CBP_SQUASH_MISPREDICT = 0, CBP_SQUASH_FLUSH = 1 };
 
 inline bool cbp_is_branch(uint8_t cls)
 {
@@ -166,7 +181,7 @@ class branch_predictor_cbp_t : public branch_predictor_t
   virtual void cbp_spec_update(const cbp_insn_t& i, bool pred_dir) {}
   virtual void cbp_decode(const cbp_insn_t& i) {}
   virtual void cbp_agen(const cbp_insn_t& i) {}
-  virtual void cbp_squash(const cbp_insn_t& i) = 0;
+  virtual void cbp_squash(const cbp_insn_t& i, cbp_squash_kind_t kind) = 0;
   virtual void cbp_execute(const cbp_insn_t& i, bool pred_dir) {}
   virtual void cbp_commit(const cbp_insn_t& i, bool pred_dir) {}
   virtual void cbp_terminate() {}

@@ -379,7 +379,7 @@ void bp_model_t::cbp_deliver(pred_t& pr, uint64_t now, bool all)
         break;
       default:
         if (ev.in.seq == pr.cbp_squash) {
-          pr.cbp->cbp_squash(ev.in);
+          pr.cbp->cbp_squash(ev.in, CBP_SQUASH_MISPREDICT);
           pr.cbp_squash = UINT64_MAX;
         }
         pr.cbp->cbp_execute(ev.in, pred);
