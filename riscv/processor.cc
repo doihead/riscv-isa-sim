@@ -57,6 +57,11 @@ processor_t::processor_t(const char* isa_str, const char* priv_str,
   }
 #endif
 
+  if (!cfg->time_csr && isa.extension_enabled(EXT_SSTC)) {
+    fprintf(stderr, "--no-time-csr is incompatible with Sstc (stimecmp is defined against the time CSR)\n");
+    abort();
+  }
+
   VU.VLEN = isa.get_vlen();
   VU.ELEN = isa.get_elen();
   VU.vlenb = isa.get_vlen() / 8;
@@ -77,7 +82,7 @@ processor_t::processor_t(const char* isa_str, const char* priv_str,
   else if (isa.get_max_xlen() == 64)
     set_mmu_capability(IMPL_MMU_SV57);
 
-  set_impl(IMPL_MMU_ASID, true);
+  set_impl(IMPL_MMU_ASID, cfg->asid);   // --no-asid
   set_impl(IMPL_MMU_VMID, true);
 
   reset();

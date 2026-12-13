@@ -279,6 +279,10 @@ void sim_t::save_checkpoint(const std::string& dir)
     throw std::runtime_error("checkpoint: cannot create " + dir);
   std::ofstream o(dir + "/state.txt");
   o << "== meta\nversion " << CHECKPOINT_VERSION << "\nharts " << procs.size() << "\nmems " << mems.size() << "\n";
+  o << "time_csr " << (cfg->time_csr ? 1 : 0) << "\n";
+  o << "asid " << (cfg->asid ? 1 : 0) << "\n";
+  // HTIF of the program that was booted, for loaders that restore the memory image without the ELF (0: none)
+  o << "tohost " << (uint64_t)get_tohost_addr() << "\nfromhost " << (uint64_t)get_fromhost_addr() << "\n";
   for (size_t i = 0; i < mems.size(); i++)
     o << "mem " << i << " " << mems[i].first << " " << mems[i].second->size() << "\n";
   for (size_t i = 0; i < procs.size(); i++) {
@@ -335,10 +339,33 @@ void sim_t::restore_checkpoint(const std::string& dir)
     std::istringstream meta(sections["meta"]);
     std::string key;
     size_t n;
+    bool time_csr_seen = false;   // checkpoints from before --no-time-csr were taken with the time CSR
+    bool asid_seen = false;       // likewise, from before --no-asid, with ASIDs
     while (meta >> key) {
       if (key == "version") { meta >> n; if (n != CHECKPOINT_VERSION) throw std::runtime_error("checkpoint: unknown version"); }
       else if (key == "harts") { meta >> n; if (n != procs.size()) throw std::runtime_error("checkpoint: was taken with " + std::to_string(n) + " harts"); }
       else if (key == "mems") { meta >> n; if (n != mems.size()) throw std::runtime_error("checkpoint: memory regions differ"); }
+      else if (key == "time_csr") {
+        meta >> n;
+        time_csr_seen = true;
+        if ((n != 0) != cfg->time_csr)
+          throw std::runtime_error(std::string("checkpoint: was taken ") + (n ? "with" : "without")
+                                   + " the time CSR: restore it " + (n ? "without" : "with") + " --no-time-csr");
+      }
+      else if (key == "tohost" || key == "fromhost") {
+        reg_t a;
+        meta >> a;
+        const reg_t cur = key == "tohost" ? get_tohost_addr() : get_fromhost_addr();
+        if (a && cur && a != cur)
+          throw std::runtime_error("checkpoint: was taken with another program (" + key + " differs): restore it with the same ELF");
+      }
+      else if (key == "asid") {
+        meta >> n;
+        asid_seen = true;
+        if ((n != 0) != cfg->asid)
+          throw std::runtime_error(std::string("checkpoint: was taken ") + (n ? "with" : "without")
+                                   + " ASIDs: restore it " + (n ? "without" : "with") + " --no-asid");
+      }
       else if (key == "mem") {
         reg_t i, base, size;
         meta >> i >> base >> size;
@@ -346,6 +373,10 @@ void sim_t::restore_checkpoint(const std::string& dir)
           throw std::runtime_error("checkpoint: memory region " + std::to_string(i) + " differs (use the same -m)");
       }
     }
+    if (!time_csr_seen && !cfg->time_csr)
+      throw std::runtime_error("checkpoint: was taken with the time CSR: restore it without --no-time-csr");
+    if (!asid_seen && !cfg->asid)
+      throw std::runtime_error("checkpoint: was taken with ASIDs: restore it without --no-asid");
   }
 
   for (size_t i = 0; i < mems.size(); i++) {

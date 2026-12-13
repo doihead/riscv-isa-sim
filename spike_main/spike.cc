@@ -53,6 +53,10 @@ static void help(int exit_code = 1)
   fprintf(stderr, "  --l2=<S>:<W>:<B>        B both powers of 2).\n");
   fprintf(stderr, "  --big-endian          Use a big-endian memory system.\n");
   fprintf(stderr, "  --misaligned          Support misaligned memory accesses\n");
+  fprintf(stderr, "  --no-time-csr         Zicntr without the time CSR: reads of time trap as illegal\n");
+  fprintf(stderr, "                          instructions (as on Rocket/BOOM), so OpenSBI emulates it\n");
+  fprintf(stderr, "  --no-asid             satp.ASID is read-only zero (no ASIDs, as on Rocket/BOOM), so\n");
+  fprintf(stderr, "                          Linux flushes the TLB when it switches address spaces\n");
   fprintf(stderr, "  --device=<name>       Attach MMIO plugin device from an --extlib library,\n");
   fprintf(stderr, "                          specify --device=<name>,<args> to pass down extra args.\n");
   fprintf(stderr, "  --log-cache-miss      Generate a log of cache miss\n");
@@ -478,6 +482,8 @@ int main(int argc, char** argv)
   parser.option(0, "l2", 1, [&](const char* s){l2.reset(cache_sim_t::construct(s, "L2$"));});
   parser.option(0, "big-endian", 0, [&](const char UNUSED *s){cfg.endianness = endianness_big;});
   parser.option(0, "misaligned", 0, [&](const char UNUSED *s){cfg.misaligned = true;});
+  parser.option(0, "no-time-csr", 0, [&](const char UNUSED *s){cfg.time_csr = false;});
+  parser.option(0, "no-asid", 0, [&](const char UNUSED *s){cfg.asid = false;});
   parser.option(0, "log-cache-miss", 0, [&](const char UNUSED *s){log_cache = true;});
   parser.option(0, "isa", 1, [&](const char* s){cfg.isa = s;});
   parser.option(0, "pmpregions", 1, [&](const char* s){cfg.pmpregions = atoul_safe(s);});
