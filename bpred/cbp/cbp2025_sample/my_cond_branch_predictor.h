@@ -63,6 +63,16 @@ class SampleCondPredictor
             }
         }
 
+        // Spike extension (cbp_squash): back to the history at the branch's
+        // prediction, then its real outcome; forget younger checkpoints.
+        void squash (uint64_t seq_no, uint8_t piece, uint64_t PC, bool taken, uint64_t nextPC)
+        {
+            const auto id = get_unique_inst_id(seq_no, piece);
+            active_hist = pred_time_histories.at(id);
+            history_update(seq_no, piece, PC, taken, nextPC);
+            for (auto it = pred_time_histories.begin(); it != pred_time_histories.end();)
+                it = it->first > id ? pred_time_histories.erase(it) : std::next(it);
+        }
         void update (uint64_t seq_no, uint8_t piece, uint64_t PC, bool resolveDir, bool predDir, uint64_t nextPC)
         {
             const auto pred_hist_key = get_unique_inst_id(seq_no, piece);

@@ -47,6 +47,18 @@ struct bp_window_t {
   uint64_t start, warm, measure;
 };
 
+// CBP2025-style predictors (branch_predictor_cbp_t): how many counted
+// instructions after an instruction's fetch it reaches each later stage
+// (at least 1; see branch_predictor.h).  An instruction's stage is due when
+// the instruction that many positions younger is fetched.  The defaults are
+// rough estimates for MegaBoom: about 24 instructions between fetch and
+// decode (F1-F4 plus a fetch buffer of up to 32), about 8 more to issue and
+// execute a simple op, loads and FP ops a few cycles later, and commit near
+// the in-flight instruction count (ROB 128).  Cache misses are not modeled.
+struct bp_cbp_delays_t {
+  unsigned decode = 24, agen = 32, alu = 32, branch = 32, load = 40, fp = 40, commit = 80;
+};
+
 struct bp_options_t {
   bool roi_only = false;
   bool windowed = false;            // false: measure the whole run
@@ -75,6 +87,7 @@ struct bp_options_t {
   // instructions old (RUNLTS invalidates digests after 256 instructions).
   unsigned digest_delay = 32;
   unsigned digest_stale = 256;
+  bp_cbp_delays_t cbp;
 };
 
 // Runs a hart's predictors over its committed branch stream and keeps the
@@ -155,8 +168,9 @@ class bp_model_t
     uint32_t digest_mask = 0;
     uint64_t last_mispredict = 0;         // counted position of its last misprediction
     branch_predictor_cbp_t* cbp = nullptr;  // set if it is a CBP2025-style predictor
-    uint64_t cbp_next_br = 0, cbp_next_val = 0;  // index into cbp_events of its next branch / other execute
-    uint64_t cbp_resolved = 0;            // 1 + position of its last misprediction (0: none)
+    uint64_t cbp_cur[7] = {};             // per CBP stage: index into cbp_events of its next event
+    uint64_t cbp_forced = 0;              // stages up to execute of instructions before this position are due
+    uint64_t cbp_squash = UINT64_MAX;     // position of the mispredicted branch to squash, if any
     reg_digests_t snap = {};              // its view at the current prediction point
     uint64_t missed = 0;
     std::vector<snapshot_t> snapshots;
@@ -170,7 +184,10 @@ class bp_model_t
   void drain_updates(size_t keep);
   void drain_updates_before(uint64_t pos);  // updates of branches at or before pos
   void take_snapshot(size_t p, uint64_t pc, const site_t& site);
-  void cbp_execute_upto(pred_t& pr, uint64_t br_limit, uint64_t val_limit, bool all);
+  // Deliver predictor pr's CBP stage events that are due when the instruction
+  // at position now is fetched (all: every one, at the end of a window).
+  void cbp_deliver(pred_t& pr, uint64_t now, bool all);
+  unsigned cbp_delay[7] = {};  // per stage, from opts.cbp
 
   // CBP2025-style predictors: instructions that entered the frontend but
   // have not executed for every such predictor, oldest first.

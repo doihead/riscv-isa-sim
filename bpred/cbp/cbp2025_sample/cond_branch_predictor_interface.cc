@@ -113,6 +113,15 @@ void spec_update(uint64_t seq_no, uint8_t piece, uint64_t pc, InstClass inst_cla
 // Along with the unique identifying ids(seq_no, piece), PC of the instruction, decode info and cycle are also provided as inputs
 //
 // For the sample predictor implementation, we do not leverage decode information
+// Spike extension: a mispredicted conditional branch resolves with resolve_dir
+// (spec_update had the predicted direction); see bpred/cbp_wrapper.cc.
+void notify_squash(uint64_t seq_no, uint8_t piece, uint64_t pc, InstClass inst_class, const bool resolve_dir, const uint64_t next_pc)
+{
+    assert(inst_class == InstClass::condBranchInstClass);
+    cbp2016_tage_sc_l.squash(seq_no, piece, pc, 1 /*conditional*/, resolve_dir, next_pc);
+    cond_predictor_impl.squash(seq_no, piece, pc, resolve_dir, next_pc);
+}
+
 void notify_instr_decode(uint64_t seq_no, uint8_t piece, uint64_t pc, const DecodeInfo& _decode_info, const uint64_t decode_cycle)
 {
 }

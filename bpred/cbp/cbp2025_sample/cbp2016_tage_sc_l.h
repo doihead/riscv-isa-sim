@@ -1129,6 +1129,18 @@ class CBP2016_TAGE_SC_L
             HistoryUpdate (PC, brtype, pred_taken, taken, nextPC);
         }
 
+        // Spike extension (cbp_squash): a mispredicted conditional branch resolves.
+        // Back to the history checkpointed at its prediction, then its real
+        // outcome; younger checkpoints belong to squashed instructions.
+        void squash (uint64_t seq_no, uint8_t piece, UINT64 PC, int brtype, bool taken, UINT64 nextPC)
+        {
+            const auto id = get_unique_inst_id(seq_no, piece);
+            active_hist = pred_time_histories.at(id);
+            HistoryUpdate (PC, brtype, taken, taken, nextPC);
+            for (auto it = pred_time_histories.begin(); it != pred_time_histories.end();)
+                it = it->first > id ? pred_time_histories.erase(it) : std::next(it);
+        }
+
         void HistoryUpdate (UINT64 PC, int brtype, bool pred_taken, bool taken, UINT64 nextPC)
         {
 

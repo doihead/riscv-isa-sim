@@ -99,24 +99,38 @@ bool branch_predictor_has_digests(const char* name);
 
 // Predictors written against the CBP2025 simulator's interface
 // (github.com/ramisheikh/cbp2025: get_cond_dir_prediction, spec_update,
-// notify_instr_decode, notify_instr_execute_resolve, ...).  Instead of a
-// global history and a lagged update, such a predictor sees every counted
-// instruction, in program order, at three points:
-//   cbp_decode     as it enters the frontend (before any younger branch is
-//                  predicted);
-//   cbp_predict /  conditional branches are predicted, then every branch
-//   cbp_spec_update (conditional or not) is reported with its real outcome,
-//                  so the predictor can keep its own speculative histories
-//                  (only the correct path is simulated);
-//   cbp_execute    once the instruction has executed, with its destination
-//                  register's value: conditional branches train here.
-// A branch executes update_lag counted instructions after it entered the
-// frontend (--branch-predictor-update-lag=<n>i; 0 = before the next one),
-// any other instruction max(update_lag, digest_delay) after, so register
-// values reach the predictor no sooner than digests do; executes can thus
-// arrive out of order.  A mispredicted branch and everything older have
-// executed before the next instruction enters (fetch restarts once the
-// branch resolves).
+// notify_instr_decode, notify_agen_complete, notify_instr_execute_resolve,
+// notify_instr_commit), driven by a BOOM-like pipeline, plus one call CBP2025
+// does not have (cbp_squash).  Such a predictor sees every counted
+// instruction, in program order at fetch, then at each later stage:
+//   cbp_fetch        as it is fetched (seq, pc);
+//   cbp_predict      conditional branches, right after their fetch;
+//   cbp_spec_update  every branch, right after its fetch, with the PREDICTED
+//                    outcome: conditional branches the predicted direction
+//                    and next pc, unconditional ones taken and their real
+//                    target (targets are assumed predicted correctly);
+//   cbp_decode       class, destination and source registers;
+//   cbp_agen         loads and stores: virtual address and size;
+//   cbp_squash       a mispredicted conditional branch, as it resolves, with
+//                    its real outcome: the predictor walks its speculative
+//                    state (histories) back to just after this branch, and
+//                    forgets everything younger.  It comes just before the
+//                    branch's cbp_execute.  The predictor must keep whatever
+//                    it needs for this itself;
+//   cbp_execute      once executed: branches' real outcome and next pc,
+//                    destination register value, address of loads/stores;
+//                    conditional branches train here;
+//   cbp_commit       in program order, after its execute.
+// Each stage is reached a fixed number of counted instructions after the
+// instruction's fetch (bp_options_t::cbp, estimated for MegaBoom), so the
+// stages of different instructions interleave and executes of different
+// classes arrive out of order.  A mispredicted branch stops fetch until it
+// resolves: before the next instruction is fetched, the branch and every
+// older instruction have been decoded and executed (address generation
+// included), then the branch is squashed.  Spike simulates only the correct
+// path, so nothing younger than a squashed branch has been fetched.
+// Fields not known yet at a stage are zero (taken, next_pc, dst_value,
+// mem_va, mem_sz before execute or agen; registers before decode).
 // Sequence numbers are the counted positions of the instructions.
 enum cbp_inst_class_t : uint8_t {  // same values as CBP2025's InstClass
   CBP_ALU = 0, CBP_LOAD = 1, CBP_STORE = 2, CBP_COND_BRANCH = 3,
@@ -124,21 +138,37 @@ enum cbp_inst_class_t : uint8_t {  // same values as CBP2025's InstClass
   CBP_UNDEF = 8, CBP_CALL_DIRECT = 9, CBP_CALL_INDIRECT = 10, CBP_RETURN = 11,
 };
 
+inline bool cbp_is_branch(uint8_t cls)
+{
+  return cls == CBP_COND_BRANCH || cls == CBP_UNCOND_DIRECT || cls == CBP_UNCOND_INDIRECT ||
+         cls == CBP_CALL_DIRECT || cls == CBP_CALL_INDIRECT || cls == CBP_RETURN;
+}
+
 struct cbp_insn_t {
-  uint64_t seq, pc, next_pc;
+  uint64_t seq, pc;
+  uint64_t next_pc;     // the next pc (spec_update: predicted; execute on: real)
+  uint64_t target;      // branches: the taken target (cond. branches: even if not taken)
   uint8_t cls;          // cbp_inst_class_t
-  bool taken;           // branches: the real outcome (unconditional: true)
-  int dst_reg;          // -1: none; 0-31 x0-x31, 32-63 f0-f31
-  uint64_t dst_value;   // the value written (cbp_execute only)
+  uint8_t len;          // 2 or 4 bytes
+  bool taken;           // branches (spec_update: predicted; execute on: real)
+  int8_t dst_reg;       // -1: none; 0-31 x0-x31, 32-63 f0-f31
+  int8_t src_reg[3];    // same numbering, -1: none
+  uint8_t mem_sz;       // loads/stores: bytes accessed
+  uint64_t dst_value;   // the value written
+  uint64_t mem_va;      // loads/stores: virtual address
 };
 
 class branch_predictor_cbp_t : public branch_predictor_t
 {
  public:
   virtual bool cbp_predict(uint64_t seq, uint64_t pc) = 0;
+  virtual void cbp_fetch(const cbp_insn_t& i) {}
   virtual void cbp_spec_update(const cbp_insn_t& i, bool pred_dir) {}
   virtual void cbp_decode(const cbp_insn_t& i) {}
+  virtual void cbp_agen(const cbp_insn_t& i) {}
+  virtual void cbp_squash(const cbp_insn_t& i) = 0;
   virtual void cbp_execute(const cbp_insn_t& i, bool pred_dir) {}
+  virtual void cbp_commit(const cbp_insn_t& i, bool pred_dir) {}
   virtual void cbp_terminate() {}
   // The history-based interface is not used for these predictors.
   void predict_branch(unsigned long long ip, unsigned long long, unsigned char* pred) override

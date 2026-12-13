@@ -274,6 +274,7 @@ public:
   void print_branch_predictor_stats(const std::string& name) const;
   void print_branch_predictor_config() const { bpred.print_config(); }
   bp_model_t& branch_predictor_model() { return bpred; }
+  uint64_t cbp_mem_base = 0;  // CBP predictors: base register of the executing load/store, before it ran
   bool get_branch_predictor_in_roi() const { return branch_predictor_in_roi; }
   void set_branch_predictor_in_roi(bool in) { branch_predictor_in_roi = in; }
   void enable_log_commits();
