@@ -20,6 +20,10 @@
 #include "cbp2016_tage_sc_l.h"
 #include "my_cond_branch_predictor.h"
 #include <cassert>
+#include <unordered_map>
+
+// Spike: each in-flight conditional branch's prediction, for notify_squash.
+static std::unordered_map<uint64_t, bool> spike_pred_dir;
 
 //
 // beginCondDirPredictor()
@@ -96,6 +100,7 @@ void spec_update(uint64_t seq_no, uint8_t piece, uint64_t pc, InstClass inst_cla
 
     if(inst_class == InstClass::condBranchInstClass)
     {
+        spike_pred_dir[(seq_no << 4) | piece] = pred_dir;  // Spike: for notify_squash
         cbp2016_tage_sc_l.history_update(seq_no, piece, pc, br_type, pred_dir, resolve_dir, next_pc);
         cond_predictor_impl.history_update(seq_no, piece, pc, resolve_dir, next_pc);
     }
@@ -123,7 +128,13 @@ void notify_squash(uint64_t seq_no, uint8_t piece, uint64_t pc, InstClass inst_c
     if (inst_class == InstClass::condBranchInstClass) br_type = 1;
     else if (inst_class == InstClass::uncondIndirectBranchInstClass || inst_class == InstClass::callIndirectInstClass ||
              inst_class == InstClass::ReturnInstClass) br_type = 2;
-    cbp2016_tage_sc_l.squash(seq_no, piece, pc, br_type, resolve_dir, next_pc, flush);
+    const uint64_t id = (seq_no << 4) | piece;
+    bool pred_dir = resolve_dir;  // unconditional branches: taken either way
+    if (auto it = spike_pred_dir.find(id); it != spike_pred_dir.end())
+        pred_dir = it->second;
+    cbp2016_tage_sc_l.squash(seq_no, piece, pc, br_type, pred_dir, resolve_dir, next_pc, flush);
+    for (auto it = spike_pred_dir.begin(); it != spike_pred_dir.end();)
+        it = (flush ? it->first >= id : it->first > id) ? spike_pred_dir.erase(it) : std::next(it);
     if (flush || inst_class == InstClass::condBranchInstClass)
         cond_predictor_impl.squash(seq_no, piece, pc, resolve_dir, next_pc, flush);
 }
@@ -179,6 +190,7 @@ void notify_instr_execute_resolve(uint64_t seq_no, uint8_t piece, uint64_t pc, c
 void notify_instr_commit(uint64_t seq_no, uint8_t piece, uint64_t pc, const bool pred_dir, const ExecuteInfo& _exec_info, const uint64_t commit_cycle)
 {
     // Spike: free the branch's checkpoints
+    spike_pred_dir.erase((seq_no << 4) | piece);
     cbp2016_tage_sc_l.commit(seq_no, piece);
     cond_predictor_impl.commit(seq_no, piece);
 }

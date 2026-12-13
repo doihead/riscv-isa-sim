@@ -304,11 +304,15 @@ static cbp_insn_t cbp_view_decode(const cbp_insn_t& in)
   return v;
 }
 
-// spec_update: the predicted outcome (unconditional branches: taken, real target).
-static cbp_insn_t cbp_view_spec(const cbp_insn_t& in, bool pred)
+// spec_update: the predicted outcome (unconditional branches: taken, real
+// target), or with oracle the real one, as in CBP2025.
+static cbp_insn_t cbp_view_spec(const cbp_insn_t& in, bool pred, bool oracle = false)
 {
   cbp_insn_t v = cbp_view_decode(in);
-  if (in.cls == CBP_COND_BRANCH) {
+  if (in.cls == CBP_COND_BRANCH && oracle) {
+    v.taken = in.taken;
+    v.next_pc = in.next_pc;
+  } else if (in.cls == CBP_COND_BRANCH) {
     v.taken = pred;
     v.next_pc = pred ? in.target : in.pc + in.len;
   } else {
@@ -510,7 +514,7 @@ void bp_model_t::on_branch(uint64_t pc, bool taken, const uint64_t* xregs)
       cbp_event_t& ev = cbp_events.back();
       if (pred)
         ev.pred_taken |= 1u << p;
-      pr.cbp->cbp_spec_update(cbp_view_spec(ev.in, pred != 0), pred != 0);
+      pr.cbp->cbp_spec_update(cbp_view_spec(ev.in, pred != 0, opts.cbp_oracle_spec), pred != 0);
     } else if (opts.slot_predicts)
       pred = slot_preds[p * slots + (pc % opts.fetch_bytes) / 2];
     else
@@ -520,9 +524,11 @@ void bp_model_t::on_branch(uint64_t pc, bool taken, const uint64_t* xregs)
       pr.last_mispredict = i;
       if (pr.cbp) {
         // Fetch stops until it resolves: before the next fetch, it and
-        // everything older are decoded and executed, and it is squashed.
+        // everything older are decoded and executed, and it is squashed
+        // (unless spec_update already had the real outcome).
         pr.cbp_forced = i + 1;
-        pr.cbp_squash = i;
+        if (!opts.cbp_oracle_spec)
+          pr.cbp_squash = i;
       }
     }
   }
@@ -603,7 +609,8 @@ void bp_model_t::print_config() const
           opts.slot_predicts, opts.roi_only, preds.size(), w.c_str(), opts.digest_delay,
           opts.digest_stale);
   if (has_cbp)
-    fprintf(stderr, "bpred-config cbp_delays decode=%u agen=%u branch=%u alu=%u load=%u fp=%u commit=%u\n",
+    fprintf(stderr, "bpred-config cbp_oracle_spec=%d cbp_delays decode=%u agen=%u branch=%u alu=%u load=%u fp=%u commit=%u\n",
+            opts.cbp_oracle_spec,
             cbp_delay[CBP_S_DECODE], cbp_delay[CBP_S_AGEN], cbp_delay[CBP_S_EX_BR], cbp_delay[CBP_S_EX_ALU],
             cbp_delay[CBP_S_EX_LOAD], cbp_delay[CBP_S_EX_FP], cbp_delay[CBP_S_COMMIT]);
 }

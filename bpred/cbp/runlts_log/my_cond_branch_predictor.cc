@@ -942,7 +942,7 @@ struct PredRelatedVariables {
 };
 
 class RUNLTS {
-    int NewlyDecay, NewlyUseful = 4;
+    int NewlyDecay = 0, NewlyUseful = 4;  // Spike: NewlyDecay was left uninitialized
 
 public:
     cbp_hist_t active_hist; // running history always updated accurately
@@ -1035,6 +1035,10 @@ public:
 
         current_hist.GHIST = 0;
         current_hist.ptghist = 0;
+        // Spike: the artifact left these uninitialized, which made results
+        // depend on leftover heap contents (run-to-run differences).
+        current_hist.fphist = 0;
+        current_hist.C_hist.fill(0);
         current_hist.phist = 0;
     } // end init_histories
 

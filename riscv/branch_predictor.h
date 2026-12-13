@@ -110,6 +110,9 @@ bool branch_predictor_has_digests(const char* name);
 //                    and next pc, unconditional ones taken and their
 //                    target (Spike: the real one; a cycle-level model: the
 //                    predicted one, corrected by a squash if wrong);
+//                    (Spike's --branch-predictor-cbp-oracle-spec gives the
+//                    real outcome instead, as CBP2025 does, and then never
+//                    squashes);
 //   cbp_decode       class, destination and source registers;
 //   cbp_agen         loads and stores: virtual address and size;
 //   cbp_squash       instructions fetched after some point are thrown away;

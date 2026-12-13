@@ -111,6 +111,9 @@ static void help(int exit_code = 1)
   fprintf(stderr, "                          fetch at which each stage is reached; stages decode,\n");
   fprintf(stderr, "                          agen, alu, branch, load, fp, commit\n");
   fprintf(stderr, "                          [24,32,32,32,40,40,80, MegaBoom estimates]\n");
+  fprintf(stderr, "  --branch-predictor-cbp-oracle-spec\n");
+  fprintf(stderr, "                        CBP2025-style predictors: spec_update gets the real\n");
+  fprintf(stderr, "                          outcome (as in CBP2025), no squashes\n");
   fprintf(stderr, "  --branch-predictor-exit-after-windows\n");
   fprintf(stderr, "                        Stop the simulation when the last window ends\n");
   fprintf(stderr, "  --checkpoint=<dir>@<pos>[,<pos>...]\n");
@@ -644,6 +647,8 @@ int main(int argc, char** argv)
       pos = comma + 1;
     }
   });
+  parser.option(0, "branch-predictor-cbp-oracle-spec", 0,
+                [&](const char UNUSED *s){bp_opts.cbp_oracle_spec = true;});
   parser.option(0, "branch-predictor-exit-after-windows", 0,
                 [&](const char UNUSED *s){bp_opts.exit_after_windows = true;});
   parser.option(0, "checkpoint", 1, [&](const char* s){

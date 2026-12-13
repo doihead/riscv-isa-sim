@@ -88,6 +88,10 @@ struct bp_options_t {
   unsigned digest_delay = 32;
   unsigned digest_stale = 256;
   bp_cbp_delays_t cbp;
+  // CBP2025's own semantics: spec_update gets the real outcome (Spike knows
+  // it at fetch), so mispredicts are never squashed.  Fetch still stops until
+  // a mispredicted branch resolves.
+  bool cbp_oracle_spec = false;
 };
 
 // Runs a hart's predictors over its committed branch stream and keeps the

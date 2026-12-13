@@ -1120,6 +1120,7 @@ class CBP2016_TAGE_SC_L
 
         void history_update (uint64_t seq_no, uint8_t piece, UINT64 PC, int brtype, bool pred_taken, bool taken, UINT64 nextPC)
         {
+            spike_pred_state[get_unique_inst_id(seq_no, piece)].save(*this);  // Spike: for squash
             //HistoryUpdate (PC, brtype, taken, nextPC, active_hist.phist, active_hist.ptghist, active_hist.ch_i, active_hist.ch_t[0], active_hist.ch_t[1]);
             HistoryUpdate (PC, brtype, pred_taken, taken, nextPC);
         }
@@ -1132,6 +1133,25 @@ class CBP2016_TAGE_SC_L
         // Spike extensions (see bpred/cbp_wrapper.cc): a checkpoint per branch
         // (conditional ones at prediction, others before their history
         // update), kept until the branch commits, so a squash can rewind to any point.
+        // Spike: a conditional branch's prediction-time lookup state that
+        // HistoryUpdate reads (hardware would keep it with the branch).
+        struct spike_pred_state_t {
+            bool tage_pred, predloop, LVALID;
+            int LI, LIB, LHIT, LTAG;
+            uint64_t seed;
+            void save (const CBP2016_TAGE_SC_L& p)
+            {
+                tage_pred = p.tage_pred; predloop = p.predloop; LVALID = p.LVALID;
+                LI = p.LI; LIB = p.LIB; LHIT = p.LHIT; LTAG = p.LTAG; seed = Seed;
+            }
+            void restore (CBP2016_TAGE_SC_L& p) const
+            {
+                p.tage_pred = tage_pred; p.predloop = predloop; p.LVALID = LVALID;
+                p.LI = LI; p.LIB = LIB; p.LHIT = LHIT; p.LTAG = LTAG;
+            }
+        };
+        std::unordered_map<uint64_t, spike_pred_state_t> spike_pred_state;
+
         void checkpoint (uint64_t seq_no, uint8_t piece)
         {
             pred_time_histories.insert_or_assign(get_unique_inst_id(seq_no, piece), active_hist);
@@ -1139,11 +1159,14 @@ class CBP2016_TAGE_SC_L
         void commit (uint64_t seq_no, uint8_t piece)
         {
             pred_time_histories.erase(get_unique_inst_id(seq_no, piece));
+            spike_pred_state.erase(get_unique_inst_id(seq_no, piece));
         }
         // flush = false: back to the mispredicted branch's checkpoint, then its
         // real outcome; flush = true: back to the state before the oldest
         // branch at or after this instruction; younger checkpoints dropped.
-        void squash (uint64_t seq_no, uint8_t piece, uint64_t PC, int brtype, bool taken, uint64_t nextPC, bool flush)
+        // pred_taken: the branch's prediction (the speculative loop-predictor
+        // update in HistoryUpdate uses it, as at spec_update).
+        void squash (uint64_t seq_no, uint8_t piece, uint64_t PC, int brtype, bool pred_taken, bool taken, uint64_t nextPC, bool flush)
         {
             const auto id = get_unique_inst_id(seq_no, piece);
             if (flush) {
@@ -1155,10 +1178,21 @@ class CBP2016_TAGE_SC_L
                     active_hist = oldest->second;
             } else {
                 active_hist = pred_time_histories.at(id);
-                HistoryUpdate (PC, brtype, taken, taken, nextPC);
+                // HistoryUpdate's speculative loop update reads this branch's
+                // prediction-time lookup (tage_pred, loop predictor hit);
+                // later updates have overwritten it: put it back.
+                if (auto it = spike_pred_state.find(id); it != spike_pred_state.end())
+                    it->second.restore(*this);
+#ifdef SPIKE_EXACT_RNG
+                if (auto it = spike_pred_state.find(id); it != spike_pred_state.end())
+                    Seed = it->second.seed;
+#endif
+                HistoryUpdate (PC, brtype, pred_taken, taken, nextPC);
             }
             for (auto it = pred_time_histories.begin(); it != pred_time_histories.end();)
                 it = (flush ? it->first >= id : it->first > id) ? pred_time_histories.erase(it) : std::next(it);
+            for (auto it = spike_pred_state.begin(); it != spike_pred_state.end();)
+                it = (flush ? it->first >= id : it->first > id) ? spike_pred_state.erase(it) : std::next(it);
         }
 
         void HistoryUpdate (UINT64 PC, int brtype, bool pred_taken, bool taken, UINT64 nextPC)
