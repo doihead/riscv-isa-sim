@@ -1,0 +1,77 @@
+/dts-v1/;
+
+/ {
+  #address-cells = <2>;
+  #size-cells = <2>;
+  compatible = "ucbbar,spike-bare-dev";
+  model = "ucbbar,spike-bare";
+	aliases { serial0 = &SERIAL0; };
+chosen {
+    stdout-path = &SERIAL0;
+    bootargs = "console=ttySIF0 earlycon";
+  };
+  cpus {
+    #address-cells = <1>;
+    #size-cells = <0>;
+    timebase-frequency = <500000>;
+    CPU0: cpu@0 {
+			clock-frequency = <0>;
+			compatible = "ucb-bar,boom0", "riscv";
+      device_type = "cpu";
+      mmu-type = "riscv,sv39";
+      reg = <0>;
+      riscv,isa = "rv64imafdc_zicsr_zifencei_zicntr_zihpm";
+      riscv,pmpgranularity = <4>;
+      riscv,pmpregions = <8>;
+      status = "okay";
+      CPU0_intc: interrupt-controller {
+        #interrupt-cells = <1>;
+        interrupt-controller;
+        compatible = "riscv,cpu-intc";
+      };
+    };
+  };
+  memory@80000000 {
+    device_type = "memory";
+    reg = <0x0 0x80000000 0x4 0x0>;
+  };
+  soc {
+    #address-cells = <2>;
+    #size-cells = <2>;
+    compatible = "ucbbar,spike-bare-soc", "simple-bus";
+    ranges;
+    clint@2000000 {
+      compatible = "riscv,clint0";
+      interrupts-extended = <&CPU0_intc 3 &CPU0_intc 7 >;
+      reg = <0x0 0x2000000 0x0 0xc0000>;
+    };
+    PLIC: plic@c000000 {
+      compatible = "riscv,plic0";
+      #address-cells = <2>;
+      interrupts-extended = <&CPU0_intc 11 &CPU0_intc 9 >;
+      reg = <0x0 0xc000000 0x0 0x1000000>;
+      riscv,ndev = <0x1f>;
+      riscv,max-priority = <0xf>;
+      #interrupt-cells = <1>;
+      interrupt-controller;
+    };
+		pbus_clock: pbus_clock {
+			#clock-cells = <0>;
+			clock-frequency = <500000000>;
+			clock-output-names = "pbus_clock";
+			compatible = "fixed-clock";
+		};
+    SERIAL0: serial@10020000 {
+      clocks = <&pbus_clock>;
+      compatible = "sifive,uart0";
+      current-speed = <3125000>;
+      interrupt-parent = <&PLIC>;
+      interrupts = <1>;
+      reg = <0x0 0x10020000 0x0 0x1000>;
+      reg-names = "control";
+		};
+  };
+  htif {
+    compatible = "ucb,htif0";
+  };
+};
